@@ -85,13 +85,17 @@ struct PlayerControls: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Instrument")
                 .font(.subheadline.weight(.medium))
-            Picker("Instrument", selection: $engine.instrument) {
+            Picker("Instrument", selection: Binding(
+                get: { engine.instrument },
+                set: { engine.instrument = $0 }
+            )) {
                 ForEach(InstrumentCatalog.all) { instrument in
                     Text(instrument.displayName).tag(instrument)
                 }
             }
             .pickerStyle(.menu)
             .tint(SightreadTheme.accent)
+            .id(engine.instrument.id)
         }
     }
 

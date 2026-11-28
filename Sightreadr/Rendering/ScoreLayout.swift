@@ -68,10 +68,16 @@ enum ScoreLayout {
         while measureIndex < score.measures.count {
             var packed: [Int] = []
             var used: CGFloat = 0
+            let leadMeasure = score.measures[measureIndex]
+            let showTime = shouldShowTimeSignature(
+                score: score,
+                measureIndex: measureIndex,
+                systemIndex: systemIndex
+            )
             let preface = prefaceWidth(
-                firstSystem: systemIndex == 0,
+                showTime: showTime,
                 staffCount: staffCount,
-                measure: score.measures[measureIndex],
+                measure: leadMeasure,
                 metrics: metrics
             )
 
@@ -101,7 +107,7 @@ enum ScoreLayout {
                 measureIndices: packed,
                 systemIndex: systemIndex,
                 frame: frame,
-                showKeyAndTime: systemIndex == 0,
+                showTime: showTime,
                 highlightedIDs: highlightedIDs,
                 metrics: metrics
             )
@@ -140,21 +146,35 @@ enum ScoreLayout {
     }
 
     private static func prefaceWidth(
-        firstSystem: Bool,
+        showTime: Bool,
         staffCount: Int,
         measure: Measure,
         metrics: ScoreLayoutMetrics
     ) -> CGFloat {
         var w: CGFloat = metrics.staffSpace * 4.5 // clef
-        if firstSystem {
-            let fifths = abs(measure.attributes.key.fifths)
-            w += CGFloat(fifths) * metrics.staffSpace * 1.1
+        // Key signature on every system (standard engraving).
+        let fifths = abs(measure.attributes.key.fifths)
+        w += CGFloat(fifths) * metrics.staffSpace * 1.1
+        if showTime {
             w += metrics.staffSpace * 3.2 // time
         }
         if staffCount > 1 {
             w += metrics.staffSpace * 1.2 // brace inset
         }
         return w
+    }
+
+    /// Time signature on the first system, and again wherever it changes.
+    private static func shouldShowTimeSignature(
+        score: Score,
+        measureIndex: Int,
+        systemIndex: Int
+    ) -> Bool {
+        if systemIndex == 0 { return true }
+        guard measureIndex > 0 else { return true }
+        let current = score.measures[measureIndex].attributes.time
+        let previous = score.measures[measureIndex - 1].attributes.time
+        return current != previous
     }
 
     private static func systemContentHeight(staffCount: Int, metrics: ScoreLayoutMetrics) -> CGFloat {
@@ -170,7 +190,7 @@ enum ScoreLayout {
         measureIndices: [Int],
         systemIndex: Int,
         frame: CGRect,
-        showKeyAndTime: Bool,
+        showTime: Bool,
         highlightedIDs: Set<Int>,
         metrics: ScoreLayoutMetrics
     ) -> LaidOutSystem {
@@ -204,15 +224,16 @@ enum ScoreLayout {
         }
         x += metrics.staffSpace * 4.2
 
-        if showKeyAndTime {
-            x = appendKeySignature(
-                fifths: firstMeasure.attributes.key.fifths,
-                clefs: firstMeasure.attributes.clefs,
-                staffOrigins: staffOrigins,
-                startX: x,
-                metrics: metrics,
-                commands: &commands
-            )
+        // Key signature on every system; time only on first / at changes.
+        x = appendKeySignature(
+            fifths: firstMeasure.attributes.key.fifths,
+            clefs: firstMeasure.attributes.clefs,
+            staffOrigins: staffOrigins,
+            startX: x,
+            metrics: metrics,
+            commands: &commands
+        )
+        if showTime {
             x = appendTimeSignature(
                 time: firstMeasure.attributes.time,
                 staffOrigins: staffOrigins,
