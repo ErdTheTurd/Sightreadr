@@ -15,7 +15,7 @@ This project includes the following third-party assets.
 - **Author:** S. Christian Collins
 - **Source:** https://github.com/mrbumpy409/GeneralUser-GS
 - **License:** GeneralUser GS License (see `GeneralUser-GS-License.txt`)
-- **Use:** Violin, Cello, Clarinet, Flute, and metronome clicks
+- **Use:** Violin, Cello, Flute, and metronome clicks
 
 ## Upright Piano KW
 
@@ -24,3 +24,11 @@ This project includes the following third-party assets.
 - **Source:** https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
 - **License:** CC0 1.0 (see `UprightPianoKW-CC0.txt`)
 - **Use:** Piano
+
+## FreePats Clarinet
+
+- **Name:** Clarinet SoundFont (2019-08-18)
+- **Author:** Tyler Dence (recording); Kaili Dence (performer); sound bank by Roberto / FreePats
+- **Source:** https://freepats.zenvoid.org/Reed/clarinet.html
+- **License:** CC0 1.0 (see `Clarinet-CC0.txt`)
+- **Use:** Clarinet

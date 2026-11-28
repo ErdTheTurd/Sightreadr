@@ -215,7 +215,7 @@ final class PlaybackEngine {
             // kAUSampler_DefaultPercussionBankMSB (0x78), kAUSampler_DefaultBankLSB (0).
             try melodicSampler.loadSoundBankInstrument(
                 at: melodicURL,
-                program: instrument.program,
+                program: instrument.soundFontProgram,
                 bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB)
             )
@@ -228,9 +228,9 @@ final class PlaybackEngine {
             soundFontAvailable = true
             lastError = nil
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=true"
+                "instrument=\(instrument.displayName) program=\(instrument.program) soundFontProgram=\(instrument.soundFontProgram) sf2=\(instrument.soundFontName) loaded=true"
             )
-            logMelodicPreset(program: instrument.program)
+            logMelodicPreset()
         } catch {
             soundFontAvailable = false
             lastError = "Failed to load soundfont: \(error.localizedDescription)"
@@ -248,21 +248,21 @@ final class PlaybackEngine {
             lastError = "Missing \(instrument.soundFontName).sf2 in app bundle"
             logError(lastError!)
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=false"
+                "instrument=\(instrument.displayName) program=\(instrument.program) soundFontProgram=\(instrument.soundFontProgram) sf2=\(instrument.soundFontName) loaded=false"
             )
             return
         }
         do {
             try melodicSampler.loadSoundBankInstrument(
                 at: url,
-                program: instrument.program,
+                program: instrument.soundFontProgram,
                 bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB)
             )
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=true"
+                "instrument=\(instrument.displayName) program=\(instrument.program) soundFontProgram=\(instrument.soundFontProgram) sf2=\(instrument.soundFontName) loaded=true"
             )
-            logMelodicPreset(program: instrument.program)
+            logMelodicPreset()
             // Re-strike notes that should still be held at the current position.
             if isPlaying {
                 let pos = positionBeats
@@ -276,7 +276,7 @@ final class PlaybackEngine {
             lastError = "Failed to load instrument: \(error.localizedDescription)"
             logError(lastError!)
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=false"
+                "instrument=\(instrument.displayName) program=\(instrument.program) soundFontProgram=\(instrument.soundFontProgram) sf2=\(instrument.soundFontName) loaded=false"
             )
         }
     }
@@ -546,13 +546,13 @@ final class PlaybackEngine {
 
     // MARK: - Logging
 
-    private func logMelodicPreset(program: UInt8) {
+    private func logMelodicPreset() {
         let au = melodicSampler.auAudioUnit
         let preset = au.currentPreset
         let name = preset?.name ?? "n/a"
         let number = preset.map { String($0.number) } ?? "n/a"
         logNotice(
-            "preset loaded: name=\(name) number=\(number) program=\(program) bankMSB=121 bankLSB=0 sf2=\(instrument.soundFontName).sf2"
+            "preset loaded: name=\(name) number=\(number) program=\(instrument.program) soundFontProgram=\(instrument.soundFontProgram) bankMSB=121 bankLSB=0 sf2=\(instrument.soundFontName).sf2"
         )
         if let factory = au.factoryPresets {
             let listed = factory.map { "\($0.number):\($0.name)" }.joined(separator: ", ")
