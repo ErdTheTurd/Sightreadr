@@ -8,6 +8,7 @@ struct ScoreReviewView: View {
     @State private var model: ScoreEditModel
     @State private var didRunFixDemo = false
     @State private var didBindPreview = false
+    @State private var editBarHeight: CGFloat = 0
 
     private let runFixDemo: Bool
 
@@ -18,24 +19,43 @@ struct ScoreReviewView: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(spacing: 0) {
-            titleField(model: model)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Color(.secondarySystemBackground))
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                titleField(model: model)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(.secondarySystemBackground))
 
-            ScoreView(
-                score: displayScore,
-                highlightedIDs: [],
-                selectedIDs: model.selectedIDs,
-                irregularMeasureIndices: model.irregularMeasureIndices,
-                onSelectEventIndex: { index in
-                    model.select(eventIndex: index)
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScoreView(
+                    score: displayScore,
+                    highlightedIDs: [],
+                    selectedIDs: model.selectedIDs,
+                    irregularMeasureIndices: model.irregularMeasureIndices,
+                    onSelectEventIndex: { index in
+                        model.select(eventIndex: index)
+                    },
+                    bottomContentInset: model.selectedNote != nil ? editBarHeight : 0
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
-            ScoreNoteEditBar(model: model)
+            if model.selectedNote != nil {
+                ScoreNoteEditBar(model: model)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: EditBarHeightKey.self,
+                                value: geo.size.height
+                            )
+                        }
+                    }
+            }
+        }
+        .onPreferenceChange(EditBarHeightKey.self) { height in
+            editBarHeight = height
+        }
+        .onChange(of: model.selectedNote?.id) { _, newID in
+            if newID == nil { editBarHeight = 0 }
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Fix")
@@ -157,5 +177,12 @@ struct ScoreReviewView: View {
             print("[Sightread] fix-demo undo last")
         }
         #endif
+    }
+}
+
+private enum EditBarHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }

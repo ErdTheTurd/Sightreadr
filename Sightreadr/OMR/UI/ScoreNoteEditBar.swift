@@ -3,31 +3,69 @@ import SwiftUI
 /// Compact text-labelled edit controls for the selected note on the fix screen.
 struct ScoreNoteEditBar: View {
     @Bindable var model: ScoreEditModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        Group {
-            if let note = model.selectedNote {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        if note.pitch != nil {
-                            pitchControls
-                            accidentalControls(for: note)
-                        } else {
-                            makeNoteButton
-                        }
-                        durationControls(for: note)
-                        actionControls
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+        if let note = model.selectedNote {
+            Group {
+                if sizeClass == .compact {
+                    compactRows(for: note)
+                } else {
+                    regularRow(for: note)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity)
+            .background {
+                Color(.secondarySystemBackground)
+                    .ignoresSafeArea(edges: .bottom)
+            }
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.black.opacity(0.06))
+                    .frame(height: 1)
+            }
+            .safeAreaPadding(.bottom)
         }
-        .background(Color(.secondarySystemBackground))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.black.opacity(0.06))
-                .frame(height: 1)
+    }
+
+    // MARK: - Layouts
+
+    /// Compact: two calm rows that fit within the safe area (no horizontal scrolling).
+    private func compactRows(for note: NoteEvent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if note.pitch != nil {
+                    pitchControls
+                    accidentalControls(for: note)
+                } else {
+                    makeNoteButton
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                durationControls(for: note, compact: true)
+                Spacer(minLength: 0)
+                actionControls
+            }
+        }
+    }
+
+    /// Regular width: a single row is fine.
+    private func regularRow(for note: NoteEvent) -> some View {
+        HStack(spacing: 10) {
+            if note.pitch != nil {
+                pitchControls
+                accidentalControls(for: note)
+            } else {
+                makeNoteButton
+            }
+            durationControls(for: note, compact: false)
+            Spacer(minLength: 0)
+            actionControls
         }
     }
 
@@ -92,16 +130,16 @@ struct ScoreNoteEditBar: View {
         Button(action: action) {
             Group {
                 if let character {
-                    BravuraGlyphView(character: character, size: 20)
-                        .frame(width: 28, height: 28)
+                    BravuraGlyphView(character: character, size: 18)
+                        .frame(width: 26, height: 26)
                 } else {
                     Text("None")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(selected ? SightreadTheme.accent : SightreadTheme.ink)
-                        .frame(minWidth: 36, minHeight: 28)
+                        .frame(minWidth: 32, minHeight: 26)
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 3)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(selected ? SightreadTheme.accentWash : Color.clear)
@@ -114,15 +152,18 @@ struct ScoreNoteEditBar: View {
 
     // MARK: - Duration
 
-    private func durationControls(for note: NoteEvent) -> some View {
-        HStack(spacing: 2) {
+    private func durationControls(for note: NoteEvent, compact: Bool) -> some View {
+        let glyphSize: CGFloat = compact ? 18 : 22
+        let cell: CGFloat = compact ? 26 : 30
+
+        return HStack(spacing: 1) {
             ForEach(NoteType.allCases, id: \.self) { type in
                 let selected = note.type == type
                 Button {
                     model.setDuration(type: type)
                 } label: {
-                    BravuraGlyphView(character: SMuFL.durationNote(for: type), size: 22)
-                        .frame(width: 30, height: 32)
+                    BravuraGlyphView(character: SMuFL.durationNote(for: type), size: glyphSize)
+                        .frame(width: cell, height: cell + 2)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(selected ? SightreadTheme.accentWash : Color.clear)
@@ -139,8 +180,8 @@ struct ScoreNoteEditBar: View {
                 Text("Dot")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(note.dots > 0 ? SightreadTheme.accent : SightreadTheme.ink)
-                    .padding(.horizontal, 8)
-                    .frame(height: 32)
+                    .padding(.horizontal, compact ? 6 : 8)
+                    .frame(height: cell + 2)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(note.dots > 0 ? SightreadTheme.accentWash : Color.clear)

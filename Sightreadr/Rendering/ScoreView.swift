@@ -10,40 +10,31 @@ struct ScoreView: View {
     /// When set, taps select/deselect notes for the fix screen.
     var onSelectEventIndex: ((Int?) -> Void)? = nil
     /// Caps paper width on wide / split layouts; paper is centered with even margins.
-    var maxPaperWidth: CGFloat = 720
+    var maxPaperWidth: CGFloat = 820
+    /// Extra scroll-content padding so a bottom edit bar does not cover notation.
+    var bottomContentInset: CGFloat = 0
 
     @State private var laidOut: LaidOutScore?
     @State private var canvasWidth: CGFloat = 400
 
+    private let outerInset: CGFloat = 16
+    private let paperInnerInset: CGFloat = 12
+
     var body: some View {
         GeometryReader { geo in
             let available = geo.size.width
-            let outerInset: CGFloat = 12
-            let paperWidth = min(maxPaperWidth, max(160, available - outerInset * 2))
-            let contentWidth = max(120, paperWidth - 24)
+            // Size the card from the proposed width — never from laid-out content width.
+            // Do not floor to a minimum that can exceed `available` (that was clipping the trailing edge).
+            let paperWidth = min(maxPaperWidth, max(0, available - outerInset * 2))
+            let contentWidth = max(1, paperWidth - paperInnerInset * 2)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        ZStack(alignment: .topLeading) {
-                            paperChrome(paperWidth: paperWidth, contentWidth: contentWidth)
-
-                            if let laidOut {
-                                ForEach(laidOut.systems, id: \.index) { system in
-                                    Color.clear
-                                        .frame(width: 1, height: max(system.frame.height, 1))
-                                        .id("system-\(system.index)")
-                                        .offset(
-                                            x: 12,
-                                            y: 10 + titleBlockHeight + system.frame.minY
-                                        )
-                                }
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(minWidth: available)
+                    // Lock scroll content to the viewport width so a wide child cannot
+                    // grow the content size and clip the trailing edge asymmetrically.
+                    paperChrome(paperWidth: paperWidth, contentWidth: contentWidth)
+                        .frame(width: available, alignment: .center)
+                        .padding(.bottom, bottomContentInset)
                 }
                 .background(Color(.systemGroupedBackground))
                 .onAppear {
@@ -68,12 +59,11 @@ struct ScoreView: View {
                 .onChange(of: irregularMeasureIndices) { _, _ in
                     relayout(width: canvasWidth)
                 }
+                .onChange(of: bottomContentInset) { _, _ in
+                    scrollToHighlights(selectedIDs, proxy: proxy)
+                }
             }
         }
-    }
-
-    private var titleBlockHeight: CGFloat {
-        score.composer.isEmpty ? 52 : 68
     }
 
     @ViewBuilder
@@ -95,12 +85,22 @@ struct ScoreView: View {
                 if let laidOut, onSelectEventIndex != nil {
                     interactionOverlay(laidOut: laidOut, contentWidth: contentWidth)
                 }
+
+                // Scroll anchors share the canvas coordinate space.
+                if let laidOut {
+                    ForEach(laidOut.systems, id: \.index) { system in
+                        Color.clear
+                            .frame(width: 1, height: max(system.frame.height, 1))
+                            .id("system-\(system.index)")
+                            .offset(x: 0, y: system.frame.minY)
+                    }
+                }
             }
-            .frame(width: contentWidth)
+            .frame(width: contentWidth, alignment: .topLeading)
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .frame(width: paperWidth)
+        .padding(.horizontal, paperInnerInset)
+        .padding(.bottom, paperInnerInset)
+        .frame(width: paperWidth, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(SightreadTheme.paper)
@@ -115,14 +115,16 @@ struct ScoreView: View {
                 .font(.system(.title2, design: .serif).weight(.semibold))
                 .foregroundStyle(SightreadTheme.ink)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if !score.composer.isEmpty {
                 Text(score.composer)
                     .font(.system(.subheadline, design: .serif))
                     .foregroundStyle(SightreadTheme.ink.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
     }
 
     /// Invisible hit targets + empty-paper tap to deselect.
