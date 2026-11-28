@@ -1,0 +1,28 @@
+import Foundation
+
+/// A General MIDI instrument available for playback.
+nonisolated struct Instrument: Sendable, Hashable, Identifiable, Equatable {
+    /// Stable identity (GM program number).
+    var id: Int { Int(program) }
+    /// Display name shown in the UI.
+    var displayName: String
+    /// General MIDI program number (0-based).
+    var program: UInt8
+}
+
+/// Built-in GM instrument list for Sightread.
+nonisolated enum InstrumentCatalog {
+    static let all: [Instrument] = [
+        Instrument(displayName: "Piano", program: 0),
+        Instrument(displayName: "Violin", program: 40),
+        Instrument(displayName: "Cello", program: 42),
+        Instrument(displayName: "Clarinet", program: 71),
+        Instrument(displayName: "Flute", program: 73),
+    ]
+
+    static let piano = all[0]
+
+    static func instrument(program: UInt8) -> Instrument? {
+        all.first { $0.program == program }
+    }
+}
