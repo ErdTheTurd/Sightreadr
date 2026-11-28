@@ -8,16 +8,18 @@ nonisolated struct Instrument: Sendable, Hashable, Identifiable, Equatable {
     var displayName: String
     /// General MIDI program number (0-based).
     var program: UInt8
+    /// SoundFont resource name (no extension) used for this instrument.
+    var soundFontName: String
 }
 
 /// Built-in GM instrument list for Sightread.
 nonisolated enum InstrumentCatalog {
     static let all: [Instrument] = [
-        Instrument(displayName: "Piano", program: 0),
-        Instrument(displayName: "Violin", program: 40),
-        Instrument(displayName: "Cello", program: 42),
-        Instrument(displayName: "Clarinet", program: 71),
-        Instrument(displayName: "Flute", program: 73),
+        Instrument(displayName: "Piano", program: 0, soundFontName: "UprightPianoKW-small"),
+        Instrument(displayName: "Violin", program: 40, soundFontName: "GeneralUser-GS"),
+        Instrument(displayName: "Cello", program: 42, soundFontName: "GeneralUser-GS"),
+        Instrument(displayName: "Clarinet", program: 71, soundFontName: "GeneralUser-GS"),
+        Instrument(displayName: "Flute", program: 73, soundFontName: "GeneralUser-GS"),
     ]
 
     static let piano = all[0]

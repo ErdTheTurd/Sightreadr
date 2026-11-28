@@ -150,9 +150,10 @@ enum ScoreLayout {
     }
 
     #if DEBUG
-    private static func debugLogLayout(systems: [LaidOutSystem], width: CGFloat) {
+    nonisolated private static func debugLogLayout(systems: [LaidOutSystem], width: CGFloat) {
         let bars = systems.map(\.measureIndices.count)
-        print("[Sightread] layout systems=\(systems.count) barsPerSystem=\(bars) width=\(width)")
+        let list = bars.map(String.init).joined(separator: ", ")
+        print("[Sightread] layout systems=\(systems.count) barsPerSystem=[\(list)] width=\(width)")
     }
     #endif
 
@@ -209,11 +210,11 @@ enum ScoreLayout {
             if i + 1 < onsets.count {
                 untilNext = max(0.0625, onsets[i + 1] - onset)
             } else {
-                let remain = max(0, (measure.startBeat + measure.lengthBeats) - onset)
-                untilNext = max(0.0625, min(shortestNote, remain > 0 ? remain : shortestNote))
+                let remain = (measure.startBeat + measure.lengthBeats) - onset
+                untilNext = max(0.0625, remain > 1e-9 ? remain : shortestNote)
             }
-            // Spacing uses the column's time until the next onset (capped by sounding value).
-            let spacingDuration = min(shortestNote, untilNext)
+            // Spacing for the onset's duration until the next onset (or measure end).
+            let spacingDuration = untilNext
 
             var needsAccidental = false
             for note in atOnset {
@@ -370,9 +371,9 @@ enum ScoreLayout {
         // Non-last systems justify flush; last system stretches at most 1.3× (ragged if leftover).
         let scale: CGFloat
         if isLastSystem {
-            scale = min(max(rawScale, 0.55), 1.3)
+            scale = rawScale > 1 ? min(rawScale, 1.3) : rawScale
         } else {
-            scale = max(0.55, rawScale)
+            scale = rawScale
         }
 
         var measureX = contentStart
@@ -383,6 +384,7 @@ enum ScoreLayout {
             let measure = score.measures[mi]
             let mw = naturalWidths[offset] * scale
             let isLastOverall = mi == score.measures.count - 1
+            let isLastOnSystem = offset == measureIndices.count - 1
 
             layoutMeasure(
                 measure: measure,
@@ -400,7 +402,13 @@ enum ScoreLayout {
 
             let top = staffOrigins.first!.y
             let bottom = staffOrigins.last!.y + metrics.staffHeight
-            let barX = measureX + mw
+            // Justified (non-last) systems: rightmost barline sits flush at the right margin.
+            let barX: CGFloat
+            if !isLastSystem && isLastOnSystem {
+                barX = frame.maxX
+            } else {
+                barX = measureX + mw
+            }
             if isLastOverall {
                 commands.append(.finalBarline(x: barX, top: top, bottom: bottom))
             } else {
@@ -410,7 +418,8 @@ enum ScoreLayout {
         }
 
         // Staff lines end at the system's right barline (flush or ragged).
-        let staffWidth = max(0, measureX - frame.minX)
+        let systemRightX = isLastSystem ? measureX : frame.maxX
+        let staffWidth = max(0, systemRightX - frame.minX)
         for origin in staffOrigins {
             commands.insert(.staffLines(origin: origin, width: staffWidth), at: 0)
         }
@@ -434,7 +443,7 @@ enum ScoreLayout {
             noteStemUp: noteStemUp,
             highlightedIDs: highlightedIDs,
             contentStartX: contentStart,
-            systemRightX: measureX,
+            systemRightX: systemRightX,
             metrics: metrics,
             commands: &commands
         )
@@ -693,15 +702,18 @@ enum ScoreLayout {
                 }
 
                 // Stem direction: below middle line (pos < 4) → up; on or above → down.
-                // Chords use the mean staff position of all heads.
+                // Chords: direction from the head furthest from the middle (extreme position).
                 let positions = stemPitches.map { diatonicIndex($0) - bottomLineDiatonic(clef: clef) }
-                let meanPos = positions.reduce(0, +) / max(1, positions.count)
-                let stemUp = meanPos < 4
+                let extremePos = stemPitches.count > 1
+                    ? (positions.max(by: { abs($0 - 4) < abs($1 - 4) }) ?? positions[0])
+                    : positions[0]
+                let stemUp = extremePos < 4
                 noteStemUp[note.id] = stemUp
                 for cn in chordNotes {
                     noteStemUp[cn.id] = stemUp
                 }
 
+                // Always emit for every non-whole note (highlighted and normal share this path).
                 appendStemAndFlag(
                     noteType: note.type,
                     stemUp: stemUp,
@@ -774,15 +786,16 @@ enum ScoreLayout {
 
         let stemLen = metrics.staffSpace * 3.5
         let middleY = staffY(position: 4, staffOriginY: staffOriginY, metrics: metrics)
-        // Up stem on RIGHT edge; down stem on LEFT edge.
+        // Up stem on RIGHT edge of notehead; down stem on LEFT edge.
         let stemX = stemUp ? noteX + noteheadWidth : noteX
 
         let stemEndY: CGFloat
         if stemUp {
-            // Go up at least 3.5sp from the topmost head, and at least to the middle line.
+            // Up 3.5sp from the highest head; extend further if needed to reach the middle line.
             stemEndY = min(tipAnchor - stemLen, middleY)
         } else {
-            stemEndY = max(tipAnchor + stemLen, middleY)
+            // Down 3.5sp from the lowest head.
+            stemEndY = tipAnchor + stemLen
         }
 
         commands.append(

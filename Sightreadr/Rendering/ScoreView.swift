@@ -122,7 +122,8 @@ struct ScoreView: View {
         let staffLineWidth = metrics.staffSpace * 0.13
         let ledgerLineWidth = metrics.staffSpace * 0.16
         let barlineWidth = metrics.staffSpace * 0.16
-        let stemWidth = metrics.staffSpace * 0.12
+        // Slightly thicker than a hairline so stems stay visible on Canvas.
+        let stemWidth = max(1.5, metrics.staffSpace * 0.16)
 
         for system in laidOut.systems {
             for command in system.commands {
@@ -147,7 +148,7 @@ struct ScoreView: View {
                     context.stroke(path, with: .color(ink), lineWidth: ledgerLineWidth)
                 case .stem(let from, let to, let highlighted):
                     // Filled rect instead of a stroked hairline — vertical Path strokes can
-                    // disappear or anti-alias away at small widths on some Canvas backends.
+                    // disappear or anti-alias away at ~1pt widths on some Canvas backends.
                     let top = min(from.y, to.y)
                     let height = max(stemWidth, abs(to.y - from.y))
                     let rect = CGRect(

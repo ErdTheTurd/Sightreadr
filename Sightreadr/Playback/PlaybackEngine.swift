@@ -62,7 +62,6 @@ final class PlaybackEngine {
     private let audioEngine = AVAudioEngine()
     private let melodicSampler = AVAudioUnitSampler()
     private let clickSampler = AVAudioUnitSampler()
-    private var soundFontURL: URL?
     private var engineStarted = false
     private var soundFontAvailable = false
 
@@ -199,24 +198,29 @@ final class PlaybackEngine {
 
     private func locateAndLoadSoundFont() {
         // Synchronized resources are flattened into the bundle root.
-        guard let url = Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2") else {
+        guard let generalUserURL = Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2") else {
             soundFontAvailable = false
             lastError = "Missing GeneralUser-GS.sf2 in app bundle"
             logError(lastError!)
             return
         }
-        soundFontURL = url
+        guard let melodicURL = Bundle.main.url(forResource: instrument.soundFontName, withExtension: "sf2") else {
+            soundFontAvailable = false
+            lastError = "Missing \(instrument.soundFontName).sf2 in app bundle"
+            logError(lastError!)
+            return
+        }
         do {
             // SDK names: kAUSampler_DefaultMelodicBankMSB (0x79),
             // kAUSampler_DefaultPercussionBankMSB (0x78), kAUSampler_DefaultBankLSB (0).
             try melodicSampler.loadSoundBankInstrument(
-                at: url,
+                at: melodicURL,
                 program: instrument.program,
                 bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB)
             )
             try clickSampler.loadSoundBankInstrument(
-                at: url,
+                at: generalUserURL,
                 program: 0,
                 bankMSB: UInt8(kAUSampler_DefaultPercussionBankMSB),
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB)
@@ -224,7 +228,7 @@ final class PlaybackEngine {
             soundFontAvailable = true
             lastError = nil
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) loaded=true"
+                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=true"
             )
             logMelodicPreset(program: instrument.program)
         } catch {
@@ -236,8 +240,16 @@ final class PlaybackEngine {
 
     private func reloadInstrumentProgram() {
         silenceAllNotes()
-        guard let url = soundFontURL, soundFontAvailable else {
+        guard soundFontAvailable else {
             locateAndLoadSoundFont()
+            return
+        }
+        guard let url = Bundle.main.url(forResource: instrument.soundFontName, withExtension: "sf2") else {
+            lastError = "Missing \(instrument.soundFontName).sf2 in app bundle"
+            logError(lastError!)
+            logNotice(
+                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=false"
+            )
             return
         }
         do {
@@ -248,7 +260,7 @@ final class PlaybackEngine {
                 bankLSB: UInt8(kAUSampler_DefaultBankLSB)
             )
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) loaded=true"
+                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=true"
             )
             logMelodicPreset(program: instrument.program)
             // Re-strike notes that should still be held at the current position.
@@ -264,7 +276,7 @@ final class PlaybackEngine {
             lastError = "Failed to load instrument: \(error.localizedDescription)"
             logError(lastError!)
             logNotice(
-                "instrument=\(instrument.displayName) program=\(instrument.program) loaded=false"
+                "instrument=\(instrument.displayName) program=\(instrument.program) sf2=\(instrument.soundFontName) loaded=false"
             )
         }
     }
@@ -540,7 +552,7 @@ final class PlaybackEngine {
         let name = preset?.name ?? "n/a"
         let number = preset.map { String($0.number) } ?? "n/a"
         logNotice(
-            "preset loaded: name=\(name) number=\(number) program=\(program) bankMSB=121 bankLSB=0 sf2=GeneralUser-GS.sf2"
+            "preset loaded: name=\(name) number=\(number) program=\(program) bankMSB=121 bankLSB=0 sf2=\(instrument.soundFontName).sf2"
         )
         if let factory = au.factoryPresets {
             let listed = factory.map { "\($0.number):\($0.name)" }.joined(separator: ", ")
