@@ -16,6 +16,14 @@ struct ScoreLayoutMetrics: Sendable {
 
     var glyphSize: CGFloat { staffSpace * 4 }
     var staffHeight: CGFloat { staffSpace * 4 }
+
+    /// Optical black/half notehead width used for stem attachment and min gap.
+    var noteheadWidth: CGFloat { staffSpace * 1.18 }
+    var baseQuarterSpacing: CGFloat { staffSpace * 3.2 }
+    var minOnsetGap: CGFloat { noteheadWidth + staffSpace * 1.2 }
+    var measureLeftPad: CGFloat { staffSpace * 1.0 }
+    var measureRightPad: CGFloat { staffSpace * 0.8 }
+    var accidentalRoom: CGFloat { staffSpace * 1.0 }
 }
 
 /// One drawable command produced by the layout pass.
@@ -47,6 +55,14 @@ struct LaidOutScore: Sendable {
     var metrics: ScoreLayoutMetrics
 }
 
+/// One rhythmic column inside a measure (aligned across staves).
+private struct OnsetColumn: Sendable {
+    var onset: Double
+    /// Duration in quarter-note beats used for proportional spacing.
+    var spacingDuration: Double
+    var needsAccidental: Bool
+}
+
 /// Lays a `Score` into wrapping systems for SwiftUI `Canvas` drawing.
 enum ScoreLayout {
 
@@ -58,7 +74,7 @@ enum ScoreLayout {
     ) -> LaidOutScore {
         let usable = max(120, width - metrics.leftMargin - metrics.rightMargin)
         let staffCount = max(1, score.staffCount)
-        let measureWidths = score.measures.map { estimatedWidth(of: $0, in: score, metrics: metrics) }
+        let measureWidths = score.measures.map { naturalWidth(of: $0, in: score, metrics: metrics) }
 
         var systems: [LaidOutSystem] = []
         var measureIndex = 0
@@ -95,6 +111,7 @@ enum ScoreLayout {
                 measureIndex += 1
             }
 
+            let isLastSystem = measureIndex >= score.measures.count
             let systemHeight = systemContentHeight(staffCount: staffCount, metrics: metrics)
             let frame = CGRect(
                 x: metrics.leftMargin,
@@ -105,7 +122,9 @@ enum ScoreLayout {
             let built = buildSystem(
                 score: score,
                 measureIndices: packed,
+                naturalWidths: packed.map { measureWidths[$0] },
                 systemIndex: systemIndex,
+                isLastSystem: isLastSystem,
                 frame: frame,
                 showTime: showTime,
                 highlightedIDs: highlightedIDs,
@@ -115,6 +134,10 @@ enum ScoreLayout {
             cursorY += systemHeight + metrics.systemGap
             systemIndex += 1
         }
+
+        #if DEBUG
+        debugLogLayout(systems: systems, width: width)
+        #endif
 
         let contentHeight = max(cursorY + metrics.topMargin, 200)
         return LaidOutScore(
@@ -126,23 +149,122 @@ enum ScoreLayout {
         )
     }
 
-    // MARK: - Width estimation
+    #if DEBUG
+    private static func debugLogLayout(systems: [LaidOutSystem], width: CGFloat) {
+        let bars = systems.map(\.measureIndices.count)
+        print("[Sightread] layout systems=\(systems.count) barsPerSystem=\(bars) width=\(width)")
+    }
+    #endif
 
-    private static func estimatedWidth(
+    // MARK: - Natural width (proportional spacing)
+
+    /// Natural width of a measure from distinct-onset proportional spacing.
+    private static func naturalWidth(
         of measure: Measure,
         in score: Score,
         metrics: ScoreLayoutMetrics
     ) -> CGFloat {
-        let notes = score.notes.filter { $0.measureIndex == measure.index && !$0.isChord }
-        var width: CGFloat = metrics.minNoteGap * 2
-        if notes.isEmpty {
-            width += metrics.beatWidth * CGFloat(measure.lengthBeats)
-        } else {
-            for note in notes {
-                width += max(metrics.minNoteGap, CGFloat(note.durationBeats) * metrics.beatWidth)
+        let columns = onsetColumns(for: measure, in: score)
+        if columns.isEmpty {
+            let empty = metrics.baseQuarterSpacing * CGFloat(max(1, measure.lengthBeats))
+            return metrics.measureLeftPad + empty + metrics.measureRightPad
+        }
+        var width = metrics.measureLeftPad + metrics.measureRightPad
+        for col in columns {
+            if col.needsAccidental {
+                width += metrics.accidentalRoom
+            }
+            width += onsetSpacing(durationQuarters: col.spacingDuration, metrics: metrics)
+        }
+        return max(metrics.staffSpace * 4, width)
+    }
+
+    private static func onsetSpacing(durationQuarters: Double, metrics: ScoreLayoutMetrics) -> CGFloat {
+        let d = max(0.0625, durationQuarters)
+        let proportional = metrics.baseQuarterSpacing * CGFloat(pow(d, 0.6))
+        return max(metrics.minOnsetGap, proportional)
+    }
+
+    private static func onsetColumns(
+        for measure: Measure,
+        in score: Score
+    ) -> [OnsetColumn] {
+        let notes = score.notes.filter { $0.measureIndex == measure.index }
+        guard !notes.isEmpty else { return [] }
+
+        let onsets = Array(Set(notes.map(\.onsetBeats))).sorted()
+        var alterState: [String: Int] = [:]
+        let keyAlters = keySignatureAlters(fifths: measure.attributes.key.fifths)
+        for (step, alter) in keyAlters {
+            for staff in 1...max(1, score.staffCount) {
+                alterState["\(staff)-\(step.rawValue)"] = alter
             }
         }
-        return max(48, width)
+
+        var columns: [OnsetColumn] = []
+        for (i, onset) in onsets.enumerated() {
+            let atOnset = notes.filter { abs($0.onsetBeats - onset) < 0.0001 }
+            let shortestNote = atOnset.map(\.durationBeats).min() ?? 1
+            let untilNext: Double
+            if i + 1 < onsets.count {
+                untilNext = max(0.0625, onsets[i + 1] - onset)
+            } else {
+                let remain = max(0, (measure.startBeat + measure.lengthBeats) - onset)
+                untilNext = max(0.0625, min(shortestNote, remain > 0 ? remain : shortestNote))
+            }
+            // Spacing uses the column's time until the next onset (capped by sounding value).
+            let spacingDuration = min(shortestNote, untilNext)
+
+            var needsAccidental = false
+            for note in atOnset {
+                guard let pitch = note.pitch else { continue }
+                let key = "\(note.staff)-\(pitch.step.rawValue)"
+                let current = alterState[key] ?? 0
+                if pitch.alter != current {
+                    needsAccidental = true
+                    alterState[key] = pitch.alter
+                }
+            }
+            columns.append(
+                OnsetColumn(
+                    onset: onset,
+                    spacingDuration: spacingDuration,
+                    needsAccidental: needsAccidental
+                )
+            )
+        }
+        return columns
+    }
+
+    /// X positions of each onset within a measure of `width` (scaled from natural).
+    private static func onsetXPositions(
+        columns: [OnsetColumn],
+        originX: CGFloat,
+        width: CGFloat,
+        metrics: ScoreLayoutMetrics
+    ) -> [Double: CGFloat] {
+        guard !columns.isEmpty else { return [:] }
+
+        let naturalSpacings: [CGFloat] = columns.map { col in
+            var w = onsetSpacing(durationQuarters: col.spacingDuration, metrics: metrics)
+            if col.needsAccidental { w += metrics.accidentalRoom }
+            return w
+        }
+        let naturalInner = naturalSpacings.reduce(0, +)
+        let available = max(1, width - metrics.measureLeftPad - metrics.measureRightPad)
+        let scale = naturalInner > 0 ? available / naturalInner : 1
+
+        var x = originX + metrics.measureLeftPad
+        var map: [Double: CGFloat] = [:]
+        for col in columns {
+            if col.needsAccidental {
+                x += metrics.accidentalRoom * scale
+            }
+            map[col.onset] = x
+            let space = onsetSpacing(durationQuarters: col.spacingDuration, metrics: metrics) * scale
+            x += space
+        }
+        return map
     }
 
     private static func prefaceWidth(
@@ -188,7 +310,9 @@ enum ScoreLayout {
     private static func buildSystem(
         score: Score,
         measureIndices: [Int],
+        naturalWidths: [CGFloat],
         systemIndex: Int,
+        isLastSystem: Bool,
         frame: CGRect,
         showTime: Bool,
         highlightedIDs: Set<Int>,
@@ -203,10 +327,6 @@ enum ScoreLayout {
             let top = staffOrigins[0].y
             let bottom = staffOrigins[1].y + metrics.staffHeight
             commands.append(.brace(x: frame.minX - 4, top: top, bottom: bottom))
-        }
-
-        for origin in staffOrigins {
-            commands.append(.staffLines(origin: origin, width: frame.width))
         }
 
         let firstMeasure = score.measures[measureIndices[0]]
@@ -245,9 +365,15 @@ enum ScoreLayout {
 
         let contentStart = x
         let remaining = frame.maxX - contentStart
-        let widths = measureIndices.map { estimatedWidth(of: score.measures[$0], in: score, metrics: metrics) }
-        let totalW = widths.reduce(0, +)
-        let scale = totalW > 0 ? max(0.55, remaining / totalW) : 1
+        let totalNatural = naturalWidths.reduce(0, +)
+        let rawScale = totalNatural > 0 ? remaining / totalNatural : 1
+        // Non-last systems justify flush; last system stretches at most 1.3× (ragged if leftover).
+        let scale: CGFloat
+        if isLastSystem {
+            scale = min(max(rawScale, 0.55), 1.3)
+        } else {
+            scale = max(0.55, rawScale)
+        }
 
         var measureX = contentStart
         var notePositions: [Int: CGPoint] = [:]
@@ -255,7 +381,7 @@ enum ScoreLayout {
 
         for (offset, mi) in measureIndices.enumerated() {
             let measure = score.measures[mi]
-            let mw = widths[offset] * scale
+            let mw = naturalWidths[offset] * scale
             let isLastOverall = mi == score.measures.count - 1
 
             layoutMeasure(
@@ -283,6 +409,12 @@ enum ScoreLayout {
             measureX += mw
         }
 
+        // Staff lines end at the system's right barline (flush or ragged).
+        let staffWidth = max(0, measureX - frame.minX)
+        for origin in staffOrigins {
+            commands.insert(.staffLines(origin: origin, width: staffWidth), at: 0)
+        }
+
         // Highlight bands from note positions
         for (id, point) in notePositions where highlightedIDs.contains(id) {
             let band = CGRect(
@@ -294,13 +426,16 @@ enum ScoreLayout {
             commands.insert(.highlightBand(band), at: 0)
         }
 
-        // Ties
+        // Ties (including cross-system half-ties)
         appendTies(
             score: score,
             measureIndices: measureIndices,
             notePositions: notePositions,
             noteStemUp: noteStemUp,
             highlightedIDs: highlightedIDs,
+            contentStartX: contentStart,
+            systemRightX: measureX,
+            metrics: metrics,
             commands: &commands
         )
 
@@ -458,9 +593,13 @@ enum ScoreLayout {
         noteStemUp: inout [Int: Bool]
     ) {
         let notes = score.notes.filter { $0.measureIndex == measure.index }
-        let nonChord = notes.filter { !$0.isChord }
-        let padding = metrics.minNoteGap
-        let inner = max(1, width - padding * 2)
+        let columns = onsetColumns(for: measure, in: score)
+        let xByOnset = onsetXPositions(
+            columns: columns,
+            originX: originX,
+            width: width,
+            metrics: metrics
+        )
 
         // Accidental state per staff+step within the measure
         var alterState: [String: Int] = [:]
@@ -471,11 +610,11 @@ enum ScoreLayout {
             }
         }
 
+        // Group non-chord notes by onset+staff+voice so chords share one stem.
+        let nonChord = notes.filter { !$0.isChord }
         for note in nonChord {
-            let rel = measure.lengthBeats > 0
-                ? (note.onsetBeats - measure.startBeat) / measure.lengthBeats
-                : 0
-            let nx = originX + padding + CGFloat(rel) * inner
+            let nx = xByOnset[note.onsetBeats]
+                ?? (originX + metrics.measureLeftPad)
             let staffIdx = max(0, min(staffOrigins.count - 1, note.staff - 1))
             let origin = staffOrigins[staffIdx]
             let clef = measure.attributes.clefs[note.staff]
@@ -488,7 +627,7 @@ enum ScoreLayout {
                 notePositions[note.id] = CGPoint(x: nx, y: y)
 
                 let head = SMuFL.notehead(for: note.type)
-                let noteheadWidth = BravuraGlyph.advance(for: head, size: metrics.glyphSize)
+                let noteheadWidth = metrics.noteheadWidth
                 let headMidX = nx + noteheadWidth * 0.5
 
                 // Ledger lines
@@ -506,27 +645,31 @@ enum ScoreLayout {
                 let current = alterState[key] ?? 0
                 if pitch.alter != current {
                     if let acc = SMuFL.accidental(alter: pitch.alter) {
-                        commands.append(.glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: y), highlighted))
+                        commands.append(
+                            .glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: y), highlighted)
+                        )
                     }
                     alterState[key] = pitch.alter
                 }
 
                 commands.append(.glyph(head, CGPoint(x: nx, y: y), highlighted))
 
-                let stemUp = shouldStemUp(pitch: pitch, clef: clef)
-                noteStemUp[note.id] = stemUp
-
                 // Chord heads share stem
                 let chordNotes = notes.filter {
-                    $0.isChord && $0.onsetBeats == note.onsetBeats && $0.staff == note.staff && $0.voice == note.voice
+                    $0.isChord
+                        && $0.onsetBeats == note.onsetBeats
+                        && $0.staff == note.staff
+                        && $0.voice == note.voice
                 }
                 var stemPitches = [pitch]
+                var anyHighlighted = highlighted
                 for cn in chordNotes {
                     guard let cp = cn.pitch else { continue }
                     noteIDs.insert(cn.id)
                     let cy = staffY(pitch: cp, clef: clef, staffOriginY: origin.y, metrics: metrics)
                     notePositions[cn.id] = CGPoint(x: nx, y: cy)
                     let ch = highlightedIDs.contains(cn.id)
+                    if ch { anyHighlighted = true }
                     appendLedgers(
                         pitch: cp,
                         clef: clef,
@@ -539,42 +682,38 @@ enum ScoreLayout {
                     let ccur = alterState[ckey] ?? 0
                     if cp.alter != ccur {
                         if let acc = SMuFL.accidental(alter: cp.alter) {
-                            commands.append(.glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: cy), ch))
+                            commands.append(
+                                .glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: cy), ch)
+                            )
                         }
                         alterState[ckey] = cp.alter
                     }
                     commands.append(.glyph(SMuFL.notehead(for: cn.type), CGPoint(x: nx, y: cy), ch))
                     stemPitches.append(cp)
+                }
+
+                // Stem direction: below middle line (pos < 4) → up; on or above → down.
+                // Chords use the mean staff position of all heads.
+                let positions = stemPitches.map { diatonicIndex($0) - bottomLineDiatonic(clef: clef) }
+                let meanPos = positions.reduce(0, +) / max(1, positions.count)
+                let stemUp = meanPos < 4
+                noteStemUp[note.id] = stemUp
+                for cn in chordNotes {
                     noteStemUp[cn.id] = stemUp
                 }
 
-                if note.type != .whole {
-                    let ys = stemPitches.map {
-                        staffY(pitch: $0, clef: clef, staffOriginY: origin.y, metrics: metrics)
-                    }
-                    let extreme = stemUp ? (ys.min() ?? y) : (ys.max() ?? y)
-                    let stemLen = metrics.staffSpace * 3.5
-                    // Stem up at right edge of notehead; stem down at left edge
-                    let stemX = stemUp ? nx + noteheadWidth : nx
-                    let stemEndY = stemUp ? extreme - stemLen : extreme + stemLen
-                    commands.append(
-                        .stem(
-                            from: CGPoint(x: stemX, y: extreme),
-                            to: CGPoint(x: stemX, y: stemEndY),
-                            highlighted: highlighted
-                        )
-                    )
-                    if note.type == .eighth || note.type == .sixteenth {
-                        let flag: Character
-                        switch (note.type, stemUp) {
-                        case (.sixteenth, true): flag = SMuFL.flag16thUp
-                        case (.sixteenth, false): flag = SMuFL.flag16thDown
-                        case (_, true): flag = SMuFL.flag8thUp
-                        case (_, false): flag = SMuFL.flag8thDown
-                        }
-                        commands.append(.glyph(flag, CGPoint(x: stemX, y: stemEndY), highlighted))
-                    }
-                }
+                appendStemAndFlag(
+                    noteType: note.type,
+                    stemUp: stemUp,
+                    stemPitches: stemPitches,
+                    clef: clef,
+                    staffOriginY: origin.y,
+                    noteX: nx,
+                    noteheadWidth: noteheadWidth,
+                    highlighted: anyHighlighted,
+                    metrics: metrics,
+                    commands: &commands
+                )
 
                 if note.dots > 0 {
                     let topMost = stemPitches
@@ -582,7 +721,9 @@ enum ScoreLayout {
                         .min() ?? y
                     for d in 0..<note.dots {
                         let dx = noteheadWidth + metrics.staffSpace * 0.35 + CGFloat(d) * metrics.staffSpace * 0.7
-                        commands.append(.glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: topMost), highlighted))
+                        commands.append(
+                            .glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: topMost), highlighted)
+                        )
                     }
                 }
             } else {
@@ -599,10 +740,68 @@ enum ScoreLayout {
                 if note.dots > 0 {
                     for d in 0..<note.dots {
                         let dx = metrics.staffSpace * 1.6 + CGFloat(d) * metrics.staffSpace * 0.7
-                        commands.append(.glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: restY), false))
+                        commands.append(
+                            .glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: restY), false)
+                        )
                     }
                 }
             }
+        }
+    }
+
+    /// Emits stem (and flag) for every non-whole note — highlighted or not.
+    private static func appendStemAndFlag(
+        noteType: NoteType,
+        stemUp: Bool,
+        stemPitches: [Pitch],
+        clef: Clef,
+        staffOriginY: CGFloat,
+        noteX: CGFloat,
+        noteheadWidth: CGFloat,
+        highlighted: Bool,
+        metrics: ScoreLayoutMetrics,
+        commands: inout [ScoreDrawCommand]
+    ) {
+        guard noteType != .whole else { return }
+        guard !stemPitches.isEmpty else { return }
+
+        let ys = stemPitches.map {
+            staffY(pitch: $0, clef: clef, staffOriginY: staffOriginY, metrics: metrics)
+        }
+        // Chord stems span from the far head through the near head, then 3.5sp beyond.
+        let tipAnchor = stemUp ? (ys.min() ?? ys[0]) : (ys.max() ?? ys[0])
+        let startY = stemUp ? (ys.max() ?? ys[0]) : (ys.min() ?? ys[0])
+
+        let stemLen = metrics.staffSpace * 3.5
+        let middleY = staffY(position: 4, staffOriginY: staffOriginY, metrics: metrics)
+        // Up stem on RIGHT edge; down stem on LEFT edge.
+        let stemX = stemUp ? noteX + noteheadWidth : noteX
+
+        let stemEndY: CGFloat
+        if stemUp {
+            // Go up at least 3.5sp from the topmost head, and at least to the middle line.
+            stemEndY = min(tipAnchor - stemLen, middleY)
+        } else {
+            stemEndY = max(tipAnchor + stemLen, middleY)
+        }
+
+        commands.append(
+            .stem(
+                from: CGPoint(x: stemX, y: startY),
+                to: CGPoint(x: stemX, y: stemEndY),
+                highlighted: highlighted
+            )
+        )
+
+        if noteType == .eighth || noteType == .sixteenth {
+            let flag: Character
+            switch (noteType, stemUp) {
+            case (.sixteenth, true): flag = SMuFL.flag16thUp
+            case (.sixteenth, false): flag = SMuFL.flag16thDown
+            case (_, true): flag = SMuFL.flag8thUp
+            case (_, false): flag = SMuFL.flag8thDown
+            }
+            commands.append(.glyph(flag, CGPoint(x: stemX, y: stemEndY), highlighted))
         }
     }
 
@@ -612,33 +811,73 @@ enum ScoreLayout {
         notePositions: [Int: CGPoint],
         noteStemUp: [Int: Bool],
         highlightedIDs: Set<Int>,
+        contentStartX: CGFloat,
+        systemRightX: CGFloat,
+        metrics: ScoreLayoutMetrics,
         commands: inout [ScoreDrawCommand]
     ) {
         let indexSet = Set(measureIndices)
-        for note in score.notes where note.tieStart && note.pitch != nil && indexSet.contains(note.measureIndex) {
-            guard let from = notePositions[note.id] else { continue }
-            let candidates = score.notes.filter {
-                $0.id > note.id
-                    && $0.tieStop
-                    && $0.staff == note.staff
-                    && $0.voice == note.voice
-                    && $0.pitch?.midiNumber == note.pitch?.midiNumber
+        let half = metrics.staffSpace * 1.6
+
+        for note in score.notes where note.pitch != nil && indexSet.contains(note.measureIndex) {
+            // Outgoing tie start on this system
+            if note.tieStart {
+                guard let from = notePositions[note.id] else { continue }
+                let candidates = score.notes.filter {
+                    $0.id > note.id
+                        && $0.tieStop
+                        && $0.staff == note.staff
+                        && $0.voice == note.voice
+                        && $0.pitch?.midiNumber == note.pitch?.midiNumber
+                }
+                guard let next = candidates.first else { continue }
+                let upward = !(noteStemUp[note.id] ?? true)
+                let hi = highlightedIDs.contains(note.id) || highlightedIDs.contains(next.id)
+
+                if let to = notePositions[next.id] {
+                    commands.append(.tie(from: from, to: to, upward: upward, highlighted: hi))
+                } else if !indexSet.contains(next.measureIndex) {
+                    // Partner is on a later system — half-tie to the right barline.
+                    let to = CGPoint(x: systemRightX - metrics.staffSpace * 0.2, y: from.y)
+                    let start = CGPoint(x: from.x + metrics.noteheadWidth * 0.5, y: from.y)
+                    // Keep the half-tie short.
+                    let clampedTo = CGPoint(x: min(to.x, start.x + half * 2.2), y: to.y)
+                    commands.append(.tie(from: start, to: clampedTo, upward: upward, highlighted: hi))
+                }
             }
-            guard let next = candidates.first, let to = notePositions[next.id] else { continue }
-            let upward = !(noteStemUp[note.id] ?? true)
-            let hi = highlightedIDs.contains(note.id) || highlightedIDs.contains(next.id)
-            commands.append(.tie(from: from, to: to, upward: upward, highlighted: hi))
+
+            // Incoming tie stop whose start is on a previous system
+            if note.tieStop {
+                guard let to = notePositions[note.id] else { continue }
+                let starts = score.notes.filter {
+                    $0.id < note.id
+                        && $0.tieStart
+                        && $0.staff == note.staff
+                        && $0.voice == note.voice
+                        && $0.pitch?.midiNumber == note.pitch?.midiNumber
+                }
+                guard let prev = starts.last else { continue }
+                if indexSet.contains(prev.measureIndex) { continue } // same-system handled via start
+                guard notePositions[prev.id] == nil else { continue }
+
+                let upward = !(noteStemUp[note.id] ?? true)
+                let hi = highlightedIDs.contains(note.id) || highlightedIDs.contains(prev.id)
+                let from = CGPoint(x: contentStartX + metrics.staffSpace * 0.15, y: to.y)
+                let end = CGPoint(x: to.x, y: to.y)
+                let clampedFrom = CGPoint(x: max(from.x, end.x - half * 2.2), y: from.y)
+                commands.append(.tie(from: clampedFrom, to: end, upward: upward, highlighted: hi))
+            }
         }
     }
 
     // MARK: - Pitch → staff Y
 
-    private static func diatonicIndex(_ pitch: Pitch) -> Int {
+    nonisolated private static func diatonicIndex(_ pitch: Pitch) -> Int {
         pitch.octave * 7 + pitch.step.letterIndex
     }
 
     /// Bottom staff line diatonic index for a clef.
-    private static func bottomLineDiatonic(clef: Clef) -> Int {
+    nonisolated private static func bottomLineDiatonic(clef: Clef) -> Int {
         if clef.sign.uppercased() == "F" {
             // Bass: bottom line G2
             return 2 * 7 + PitchStep.g.letterIndex
@@ -648,7 +887,7 @@ enum ScoreLayout {
     }
 
     /// Staff Y for a half-space position. Position 0 = bottom line; each step = ½ staff space upward.
-    static func staffY(
+    nonisolated static func staffY(
         position: Int,
         staffOriginY: CGFloat,
         metrics: ScoreLayoutMetrics
@@ -656,7 +895,7 @@ enum ScoreLayout {
         staffOriginY + metrics.staffHeight - CGFloat(position) * (metrics.staffSpace * 0.5)
     }
 
-    static func staffY(
+    nonisolated static func staffY(
         pitch: Pitch,
         clef: Clef,
         staffOriginY: CGFloat,
@@ -664,12 +903,6 @@ enum ScoreLayout {
     ) -> CGFloat {
         let position = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
         return staffY(position: position, staffOriginY: staffOriginY, metrics: metrics)
-    }
-
-    private static func shouldStemUp(pitch: Pitch, clef: Clef) -> Bool {
-        let position = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
-        // Below middle line (pos 4) → stem up; at or above → stem down
-        return position < 4
     }
 
     private static func appendLedgers(

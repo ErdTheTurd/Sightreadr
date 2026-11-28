@@ -226,6 +226,7 @@ final class PlaybackEngine {
             logNotice(
                 "instrument=\(instrument.displayName) program=\(instrument.program) loaded=true"
             )
+            logMelodicPreset(program: instrument.program)
         } catch {
             soundFontAvailable = false
             lastError = "Failed to load soundfont: \(error.localizedDescription)"
@@ -249,6 +250,7 @@ final class PlaybackEngine {
             logNotice(
                 "instrument=\(instrument.displayName) program=\(instrument.program) loaded=true"
             )
+            logMelodicPreset(program: instrument.program)
             // Re-strike notes that should still be held at the current position.
             if isPlaying {
                 let pos = positionBeats
@@ -531,6 +533,22 @@ final class PlaybackEngine {
     }
 
     // MARK: - Logging
+
+    private func logMelodicPreset(program: UInt8) {
+        let au = melodicSampler.auAudioUnit
+        let preset = au.currentPreset
+        let name = preset?.name ?? "n/a"
+        let number = preset.map { String($0.number) } ?? "n/a"
+        logNotice(
+            "preset loaded: name=\(name) number=\(number) program=\(program) bankMSB=121 bankLSB=0 sf2=GeneralUser-GS.sf2"
+        )
+        if let factory = au.factoryPresets {
+            let listed = factory.map { "\($0.number):\($0.name)" }.joined(separator: ", ")
+            logNotice("factoryPresets=[\(listed)] currentPreset=\(name)#\(number)")
+        } else {
+            logNotice("factoryPresets=nil currentPreset=\(name)#\(number)")
+        }
+    }
 
     private func logNotice(_ message: String) {
         logger.notice("\(message, privacy: .public)")

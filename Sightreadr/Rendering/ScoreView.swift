@@ -146,10 +146,17 @@ struct ScoreView: View {
                     path.addLine(to: CGPoint(x: midX + halfWidth, y: y))
                     context.stroke(path, with: .color(ink), lineWidth: ledgerLineWidth)
                 case .stem(let from, let to, let highlighted):
-                    var path = Path()
-                    path.move(to: from)
-                    path.addLine(to: to)
-                    context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: stemWidth)
+                    // Filled rect instead of a stroked hairline — vertical Path strokes can
+                    // disappear or anti-alias away at small widths on some Canvas backends.
+                    let top = min(from.y, to.y)
+                    let height = max(stemWidth, abs(to.y - from.y))
+                    let rect = CGRect(
+                        x: from.x - stemWidth * 0.5,
+                        y: top,
+                        width: stemWidth,
+                        height: height
+                    )
+                    context.fill(Path(rect), with: .color(highlighted ? accent : ink))
                 case .barline(let x, let top, let bottom, _):
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: top))
