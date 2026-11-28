@@ -1,0 +1,195 @@
+import SwiftUI
+
+/// Scrollable Canvas engraving of a `Score`, with highlight bands and auto-scroll.
+struct ScoreView: View {
+    let score: Score
+    var highlightedIDs: Set<Int> = []
+
+    @State private var laidOut: LaidOutScore?
+    @State private var canvasWidth: CGFloat = 400
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(320, geo.size.width)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    ZStack(alignment: .topLeading) {
+                        paperChrome(width: width)
+
+                        if let laidOut {
+                            let titleOffset = titleBlockHeight
+                            ForEach(laidOut.systems, id: \.index) { system in
+                                Color.clear
+                                    .frame(width: 1, height: max(system.frame.height, 1))
+                                    .id("system-\(system.index)")
+                                    .offset(
+                                        x: 24,
+                                        y: 10 + titleOffset + system.frame.minY
+                                    )
+                            }
+                        }
+                    }
+                }
+                .background(Color(.systemGroupedBackground))
+                .onAppear {
+                    canvasWidth = width
+                    relayout(width: width)
+                }
+                .onChange(of: width) { _, w in
+                    canvasWidth = w
+                    relayout(width: w)
+                }
+                .onChange(of: score) { _, _ in
+                    relayout(width: canvasWidth)
+                }
+                .onChange(of: highlightedIDs) { _, ids in
+                    relayout(width: canvasWidth)
+                    guard !ids.isEmpty, let laidOut else { return }
+                    if let system = laidOut.systems.first(where: { !$0.noteIDs.isDisjoint(with: ids) }) {
+                        withAnimation(.easeInOut(duration: 0.28)) {
+                            proxy.scrollTo("system-\(system.index)", anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var titleBlockHeight: CGFloat {
+        score.composer.isEmpty ? 52 : 68
+    }
+
+    @ViewBuilder
+    private func paperChrome(width: CGFloat) -> some View {
+        VStack(alignment: .center, spacing: 0) {
+            titleBlock
+                .padding(.top, 18)
+                .padding(.bottom, 8)
+
+            Canvas { context, size in
+                draw(context: context, size: size)
+            }
+            .frame(
+                width: width - 24,
+                height: max(laidOut?.contentSize.height ?? 200, 160)
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(SightreadTheme.paper)
+                .shadow(color: SightreadTheme.paperShadow, radius: 8, y: 2)
+        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var titleBlock: some View {
+        VStack(spacing: 4) {
+            Text(score.title.isEmpty ? "Untitled" : score.title)
+                .font(.system(.title2, design: .serif).weight(.semibold))
+                .foregroundStyle(SightreadTheme.ink)
+                .multilineTextAlignment(.center)
+            if !score.composer.isEmpty {
+                Text(score.composer)
+                    .font(.system(.subheadline, design: .serif))
+                    .foregroundStyle(SightreadTheme.ink.opacity(0.65))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+    }
+
+    private func relayout(width: CGFloat) {
+        var metrics = ScoreLayoutMetrics()
+        metrics.titleBlockHeight = 0
+        metrics.topMargin = 12
+        laidOut = ScoreLayout.layout(
+            score: score,
+            width: max(280, width - 48),
+            highlightedIDs: highlightedIDs,
+            metrics: metrics
+        )
+    }
+
+    private func draw(context: GraphicsContext, size: CGSize) {
+        guard let laidOut else { return }
+        let metrics = laidOut.metrics
+        let font = Font.custom("Bravura", size: metrics.glyphSize)
+        let ink = SightreadTheme.ink
+        let accent = SightreadTheme.accent
+
+        for system in laidOut.systems {
+            for command in system.commands {
+                switch command {
+                case .highlightBand(let rect):
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 3),
+                        with: .color(SightreadTheme.accentWash)
+                    )
+                case .staffLines(let origin, let width):
+                    var path = Path()
+                    for i in 0..<5 {
+                        let y = origin.y + CGFloat(i) * metrics.staffSpace
+                        path.move(to: CGPoint(x: origin.x, y: y))
+                        path.addLine(to: CGPoint(x: origin.x + width, y: y))
+                    }
+                    context.stroke(path, with: .color(ink.opacity(0.85)), lineWidth: 1)
+                case .ledgerLine(let midX, let y, let halfWidth):
+                    var path = Path()
+                    path.move(to: CGPoint(x: midX - halfWidth, y: y))
+                    path.addLine(to: CGPoint(x: midX + halfWidth, y: y))
+                    context.stroke(path, with: .color(ink), lineWidth: 1)
+                case .stem(let from, let to, let highlighted):
+                    var path = Path()
+                    path.move(to: from)
+                    path.addLine(to: to)
+                    context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: 1.2)
+                case .barline(let x, let top, let bottom, _):
+                    var path = Path()
+                    path.move(to: CGPoint(x: x, y: top))
+                    path.addLine(to: CGPoint(x: x, y: bottom))
+                    context.stroke(path, with: .color(ink), lineWidth: 1.1)
+                case .finalBarline(let x, let top, let bottom):
+                    var thin = Path()
+                    thin.move(to: CGPoint(x: x - metrics.staffSpace * 0.55, y: top))
+                    thin.addLine(to: CGPoint(x: x - metrics.staffSpace * 0.55, y: bottom))
+                    context.stroke(thin, with: .color(ink), lineWidth: 1.1)
+                    var thick = Path()
+                    thick.move(to: CGPoint(x: x, y: top))
+                    thick.addLine(to: CGPoint(x: x, y: bottom))
+                    context.stroke(thick, with: .color(ink), lineWidth: metrics.staffSpace * 0.35)
+                case .brace(let x, let top, let bottom):
+                    var path = Path()
+                    path.move(to: CGPoint(x: x + 4, y: top))
+                    path.addCurve(
+                        to: CGPoint(x: x + 4, y: bottom),
+                        control1: CGPoint(x: x - 10, y: top + (bottom - top) * 0.25),
+                        control2: CGPoint(x: x - 10, y: top + (bottom - top) * 0.75)
+                    )
+                    context.stroke(path, with: .color(ink), lineWidth: 1.6)
+                case .tie(let from, let to, let upward, let highlighted):
+                    let midX = (from.x + to.x) / 2
+                    let lift = metrics.staffSpace * (upward ? -1.4 : 1.4)
+                    var path = Path()
+                    path.move(to: CGPoint(x: from.x + metrics.staffSpace * 0.8, y: from.y))
+                    path.addQuadCurve(
+                        to: CGPoint(x: to.x - metrics.staffSpace * 0.2, y: to.y),
+                        control: CGPoint(x: midX, y: from.y + lift)
+                    )
+                    context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: 1.1)
+                case .glyph(let character, let point, let highlighted):
+                    let resolved = context.resolve(
+                        Text(String(character))
+                            .font(font)
+                            .foregroundStyle(highlighted ? accent : ink)
+                    )
+                    let drawPoint = CGPoint(x: point.x, y: point.y - metrics.glyphSize * 0.38)
+                    context.draw(resolved, at: drawPoint, anchor: .topLeading)
+                }
+            }
+        }
+        _ = size
+    }
+}
