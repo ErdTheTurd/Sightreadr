@@ -32,3 +32,19 @@ This project includes the following third-party assets.
 - **Source:** https://freepats.zenvoid.org/Reed/clarinet.html
 - **License:** CC0 1.0 (see `Clarinet-CC0.txt`)
 - **Use:** Clarinet
+
+## homr (Staff2Score)
+
+- **Name:** homr
+- **Author:** Christian Liebhardt
+- **Source:** https://github.com/liebharc/homr
+- **License:** GNU Affero General Public License v3.0 (see `homr-AGPL-3.0.txt`)
+- **Use:** The Staff2Score models (version 509) are downloaded on first use from this repo’s release `omr-models-v1`. The staff-reading pipeline in `Sightreadr/OMR` is a Swift port of homr’s approach.
+
+## ONNX Runtime
+
+- **Name:** ONNX Runtime 1.30.0
+- **Author:** Microsoft
+- **Source:** Official NuGet package `Microsoft.ML.OnnxRuntime` 1.30.0
+- **License:** MIT (see `ONNXRuntime-MIT.txt`); third-party notices in `ONNXRuntime-ThirdPartyNotices.txt`
+- **Use:** On-device inference for the OMR encoder/decoder models

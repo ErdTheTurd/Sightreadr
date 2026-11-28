@@ -12,3 +12,8 @@ build/
 
 # macOS
 .DS_Store
+
+# ONNX Runtime (fetched via Scripts/fetch-onnxruntime.sh; not committed)
+Vendor/onnxruntime/onnxruntime.xcframework/
+Vendor/onnxruntime/LICENSE
+Vendor/onnxruntime/ThirdPartyNotices.txt
