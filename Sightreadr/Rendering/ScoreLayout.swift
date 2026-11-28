@@ -19,10 +19,10 @@ struct ScoreLayoutMetrics: Sendable {
 
     /// Optical black/half notehead width used for stem attachment and min gap.
     var noteheadWidth: CGFloat { staffSpace * 1.18 }
-    var baseQuarterSpacing: CGFloat { staffSpace * 3.2 }
-    var minOnsetGap: CGFloat { noteheadWidth + staffSpace * 1.2 }
-    var measureLeftPad: CGFloat { staffSpace * 1.0 }
-    var measureRightPad: CGFloat { staffSpace * 0.8 }
+    var baseQuarterSpacing: CGFloat { staffSpace * 2.5 }
+    var minOnsetGap: CGFloat { noteheadWidth + staffSpace * 1.0 }
+    var measureLeftPad: CGFloat { staffSpace * 0.8 }
+    var measureRightPad: CGFloat { staffSpace * 0.6 }
     var accidentalRoom: CGFloat { staffSpace * 1.0 }
 }
 
