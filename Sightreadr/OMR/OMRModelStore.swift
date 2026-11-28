@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import os
 
 /// Downloads, verifies, and locates the on-device Staff2Score ONNX models.
 @Observable
@@ -14,11 +15,18 @@ final class OMRModelStore {
         case failed(message: String)
     }
 
-    private(set) var state: State = .notDownloaded
+    private(set) var state: State = .notDownloaded {
+        didSet { logStateTransition(from: oldValue, to: state) }
+    }
 
     var isReady: Bool {
         if case .ready = state { return true }
         return false
+    }
+
+    /// Combined size of both model files (for download UI copy).
+    var totalByteSize: Int64 {
+        Self.models.reduce(Int64(0)) { $0 + $1.byteSize }
     }
 
     /// Encoder model path once `isReady`.
@@ -34,6 +42,9 @@ final class OMRModelStore {
     private let fileManager: FileManager
     private var downloadTask: Task<Void, Never>?
     private var activeSession: URLSession?
+    /// Set by `cancelDownload` so a pause is not reported as a hard failure.
+    private var userCancelled = false
+    private let logger = Logger(subsystem: "com.sightread.app", category: "omr")
 
     private static let modelsVersion = "omr-models-v1"
 
@@ -80,6 +91,7 @@ final class OMRModelStore {
             return
         }
 
+        userCancelled = false
         downloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.runDownloadPipeline()
@@ -87,7 +99,9 @@ final class OMRModelStore {
         }
     }
 
+    /// Pauses an in-flight download. Resume data is kept so `startDownload` can continue.
     func cancelDownload() {
+        userCancelled = true
         downloadTask?.cancel()
         activeSession?.invalidateAndCancel()
         activeSession = nil
@@ -162,12 +176,18 @@ final class OMRModelStore {
                     try Self.sha256Hex(ofFileAt: dest)
                 }.value
                 guard digest == model.sha256 else {
+                    logger.error(
+                        "verification failed name=\(model.name, privacy: .public) expected=\(model.sha256, privacy: .public) got=\(digest, privacy: .public)"
+                    )
                     try? fileManager.removeItem(at: dest)
                     try? fileManager.removeItem(at: verifiedURL)
                     throw OMRError.modelStore(
                         "SHA-256 mismatch for \(model.name): expected \(model.sha256), got \(digest). The file was deleted; please try again."
                     )
                 }
+                logger.info(
+                    "verification ok name=\(model.name, privacy: .public) bytes=\(model.byteSize) sha256=\(digest, privacy: .public)"
+                )
                 hashes[model.name] = digest
                 excludeFromBackup(dest)
             }
@@ -177,13 +197,44 @@ final class OMRModelStore {
             try data.write(to: verifiedURL, options: .atomic)
             excludeFromBackup(verifiedURL)
 
+            logger.info("verification complete models=\(Self.models.count) totalBytes=\(totalBytes)")
             state = .ready
         } catch is CancellationError {
+            logger.info("download cancelled")
+            userCancelled = false
             if !isVerifiedOnDisk() {
                 state = .notDownloaded
             }
         } catch {
-            state = .failed(message: error.localizedDescription)
+            if userCancelled {
+                logger.info("download paused")
+                userCancelled = false
+                if !isVerifiedOnDisk() {
+                    state = .notDownloaded
+                }
+            } else {
+                state = .failed(message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func logStateTransition(from old: State, to new: State) {
+        guard old != new else { return }
+        switch new {
+        case .notDownloaded:
+            logger.info("modelStore state=notDownloaded")
+        case .downloading(let progress, let total):
+            // Avoid flooding logs: only log when crossing a model boundary or starting.
+            if case .downloading(let prev, _) = old, abs(progress - prev) < 512_000, progress != 0, progress != total {
+                break
+            }
+            logger.info("modelStore state=downloading bytes=\(progress)/\(total)")
+        case .verifying:
+            logger.info("modelStore state=verifying")
+        case .ready:
+            logger.info("modelStore state=ready")
+        case .failed(let message):
+            logger.error("modelStore state=failed message=\(message, privacy: .public)")
         }
     }
 

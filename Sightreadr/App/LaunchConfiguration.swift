@@ -1,6 +1,21 @@
 import Foundation
 
 /// Debug launch arguments for automated simulator verification.
+///
+/// Recognized flags (value is the next argv token, or a UserDefaults key of the same name):
+/// - `-SRScore <id>` — open a library score
+/// - `-SRAutoplay YES` — start playback after load
+/// - `-SRDemoChanges YES` — scripted tempo / transpose / instrument changes
+/// - `-SRTranspose <n>` / `-SRTempo <bpm>` / `-SRInstrument <name>` — initial overrides
+/// - `-SRCapture YES` — open the capture screen
+/// - `-SRImportLatest <n>` — import the n newest Photos assets into capture
+///
+/// DEBUG only:
+/// - `-SROMRAutoDownload YES` — when capture appears and models are not ready,
+///   present `ModelDownloadView` and start the download immediately.
+/// - `-SROMRAutoRead YES` — after `-SRImportLatest` finishes importing, automatically
+///   start “Read score” (downloading first if needed; with `-SROMRAutoDownload` that
+///   needs no taps) and push the review screen when done.
 struct LaunchConfiguration: Sendable {
     var scoreID: String?
     var autoplay: Bool
@@ -10,6 +25,10 @@ struct LaunchConfiguration: Sendable {
     var instrumentName: String?
     var openCapture: Bool
     var importLatest: Int?
+    /// DEBUG: auto-present model download and start it on capture appear.
+    var omrAutoDownload: Bool
+    /// DEBUG: after import-latest, automatically run Read score → review.
+    var omrAutoRead: Bool
 
     static func current(
         defaults: UserDefaults = .standard,
@@ -54,6 +73,14 @@ struct LaunchConfiguration: Sendable {
             return defaults.double(forKey: name)
         }
 
+        #if DEBUG
+        let omrAutoDownload = bool("SROMRAutoDownload")
+        let omrAutoRead = bool("SROMRAutoRead")
+        #else
+        let omrAutoDownload = false
+        let omrAutoRead = false
+        #endif
+
         return LaunchConfiguration(
             scoreID: string("SRScore"),
             autoplay: bool("SRAutoplay"),
@@ -62,7 +89,9 @@ struct LaunchConfiguration: Sendable {
             tempo: double("SRTempo"),
             instrumentName: string("SRInstrument"),
             openCapture: bool("SRCapture"),
-            importLatest: int("SRImportLatest")
+            importLatest: int("SRImportLatest"),
+            omrAutoDownload: omrAutoDownload,
+            omrAutoRead: omrAutoRead
         )
     }
 

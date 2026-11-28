@@ -41,7 +41,9 @@ struct ContentView: View {
                 case .capture:
                     CaptureView(
                         session: captureSession,
-                        importLatestCount: launch.openCapture ? launch.importLatest : nil
+                        importLatestCount: launch.openCapture ? launch.importLatest : nil,
+                        autoDownloadModels: launch.openCapture && launch.omrAutoDownload,
+                        autoRead: launch.openCapture && launch.omrAutoRead
                     )
                 }
             }
@@ -71,4 +73,5 @@ struct ContentView: View {
     ContentView()
         .environment(PlaybackEngine())
         .environment(CaptureSession())
+        .environment(OMRModelStore())
 }

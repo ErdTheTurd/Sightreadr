@@ -2,7 +2,10 @@ import SwiftUI
 
 /// Adaptive score + controls layout for iPhone and wide dual-screen widths.
 struct ScoreScreen: View {
-    let item: ScoreLibraryItem
+    private let libraryItem: ScoreLibraryItem?
+    private let memoryScore: Score?
+    private let screenTitle: String
+
     @Bindable var engine: PlaybackEngine
 
     var autoplay: Bool = false
@@ -15,6 +18,34 @@ struct ScoreScreen: View {
     @State private var didLoad = false
     @State private var didStartAutoplay = false
     @State private var didScheduleDemo = false
+
+    init(
+        item: ScoreLibraryItem,
+        engine: PlaybackEngine,
+        autoplay: Bool = false,
+        demoChanges: Bool = false,
+        initialTranspose: Int? = nil,
+        initialTempo: Double? = nil,
+        initialInstrumentName: String? = nil
+    ) {
+        self.libraryItem = item
+        self.memoryScore = nil
+        self.screenTitle = item.title
+        self.engine = engine
+        self.autoplay = autoplay
+        self.demoChanges = demoChanges
+        self.initialTranspose = initialTranspose
+        self.initialTempo = initialTempo
+        self.initialInstrumentName = initialInstrumentName
+    }
+
+    /// In-memory score (e.g. from OMR), playable like a library score.
+    init(score: Score, engine: PlaybackEngine) {
+        self.libraryItem = nil
+        self.memoryScore = score
+        self.screenTitle = score.title.isEmpty ? "Scanned score" : score.title
+        self.engine = engine
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -56,10 +87,11 @@ struct ScoreScreen: View {
                 }
             }
         }
-        .navigationTitle(item.title)
+        .navigationTitle(screenTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            print("[Sightread] screen=score id=\(item.id)")
+            let id = libraryItem?.id ?? "scanned"
+            print("[Sightread] screen=score id=\(id)")
             loadScore()
             scheduleAutoplayIfNeeded()
             scheduleDemoIfNeeded()
@@ -78,7 +110,14 @@ struct ScoreScreen: View {
     private func loadScore() {
         guard !didLoad else { return }
         do {
-            let score = try ScoreLibrary.shared.score(for: item)
+            let score: Score
+            if let memoryScore {
+                score = memoryScore
+            } else if let libraryItem {
+                score = try ScoreLibrary.shared.score(for: libraryItem)
+            } else {
+                throw MusicXMLParseError.malformed("No score to load")
+            }
             engine.load(score: score)
             applyInitialOverrides()
             loadError = nil

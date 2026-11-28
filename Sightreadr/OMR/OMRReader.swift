@@ -47,6 +47,8 @@ nonisolated final class OMRReader: @unchecked Sendable {
     }
 
     /// Reads one or more page images into a single concatenated `Score`.
+    ///
+    /// Heavy work runs off the main actor. Cancelling the calling task cancels the work.
     func read(
         pages: [CGImage],
         progress: @escaping @Sendable (OMRProgress) -> Void
@@ -54,7 +56,7 @@ nonisolated final class OMRReader: @unchecked Sendable {
         let vocabulary = self.vocabulary
         let encoderURL = self.encoderURL
         let decoderURL = self.decoderURL
-        return try await Task.detached(priority: .userInitiated) {
+        let work = Task.detached(priority: .userInitiated) {
             try Self.run(
                 pages: pages,
                 vocabulary: vocabulary,
@@ -62,7 +64,12 @@ nonisolated final class OMRReader: @unchecked Sendable {
                 decoderURL: decoderURL,
                 progress: progress
             )
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     private static func run(
@@ -88,6 +95,7 @@ nonisolated final class OMRReader: @unchecked Sendable {
         let pageCount = pages.count
 
         for (pageIndex, cgImage) in pages.enumerated() {
+            try Task.checkCancellation()
             progress(OMRProgress(stage: .straighteningPage(pageIndex: pageIndex, pageCount: pageCount)))
             let pageStart = CFAbsoluteTimeGetCurrent()
 
@@ -108,6 +116,7 @@ nonisolated final class OMRReader: @unchecked Sendable {
 
             let systemCount = systems.count
             for (k, sysm) in systems.enumerated() {
+                try Task.checkCancellation()
                 progress(
                     OMRProgress(stage: .readingSystem(systemIndex: k, systemCount: max(systemCount, 1)))
                 )
