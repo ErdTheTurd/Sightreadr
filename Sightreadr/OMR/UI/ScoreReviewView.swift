@@ -1,33 +1,68 @@
 import SwiftUI
 
-/// Lightweight review of a recognized score before playback.
-/// Full fix-up UI comes later; for now: title, paper score, and Play.
+/// Fix screen for a recognized score: select notes, edit pitch/duration, then Play.
 struct ScoreReviewView: View {
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.undoManager) private var undoManager
 
-    private let score: Score
-    @State private var titleText: String
+    @State private var model: ScoreEditModel
+    @State private var didRunFixDemo = false
+    @State private var didBindPreview = false
 
-    init(score: Score) {
-        self.score = score
-        let initialTitle = score.title.isEmpty || score.title == "OMR" ? "Scanned score" : score.title
-        _titleText = State(initialValue: initialTitle)
+    private let runFixDemo: Bool
+
+    init(score: Score, runFixDemo: Bool = false) {
+        _model = State(initialValue: ScoreEditModel(score: score))
+        self.runFixDemo = runFixDemo
     }
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
-            titleField
+            titleField(model: model)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .background(Color(.secondarySystemBackground))
 
-            ScoreView(score: displayScore, highlightedIDs: [])
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScoreView(
+                score: displayScore,
+                highlightedIDs: [],
+                selectedIDs: model.selectedIDs,
+                irregularMeasureIndices: model.irregularMeasureIndices,
+                onSelectEventIndex: { index in
+                    model.select(eventIndex: index)
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            ScoreNoteEditBar(model: model)
         }
         .background(Color(.systemGroupedBackground))
-        .navigationTitle("Review")
+        .navigationTitle("Fix")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                Button("Undo") {
+                    if let undoManager, undoManager.canUndo {
+                        undoManager.undo()
+                    } else {
+                        model.undo()
+                    }
+                }
+                .disabled(!model.canUndo)
+                .accessibilityLabel("Undo")
+
+                Button("Redo") {
+                    if let undoManager, undoManager.canRedo {
+                        undoManager.redo()
+                    } else {
+                        model.redo()
+                    }
+                }
+                .disabled(!model.canRedo)
+                .accessibilityLabel("Redo")
+            }
+
             ToolbarItem(placement: .confirmationAction) {
                 NavigationLink {
                     ScoreScreen(score: displayScore, engine: engine)
@@ -36,26 +71,32 @@ struct ScoreReviewView: View {
                         .font(.body.weight(.semibold))
                 }
                 .tint(SightreadTheme.accent)
+                .accessibilityLabel("Play edited score")
             }
         }
         .onAppear {
             print("[Sightread] screen=score-review")
+            model.undoManager = undoManager
+            bindPreviewIfNeeded()
+            scheduleFixDemoIfNeeded()
         }
     }
 
+    /// Edited score with the live title field applied (title edits are not undoable).
     private var displayScore: Score {
-        var copy = score
-        let trimmed = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var copy = model.score
+        let trimmed = model.titleText.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.title = trimmed.isEmpty ? "Scanned score" : trimmed
         return copy
     }
 
-    private var titleField: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func titleField(model: ScoreEditModel) -> some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 6) {
             Text("Title")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            TextField("Scanned score", text: $titleText)
+            TextField("Scanned score", text: $model.titleText)
                 .font(.system(.body, design: .serif).weight(.semibold))
                 .foregroundStyle(SightreadTheme.ink)
                 .textFieldStyle(.plain)
@@ -66,6 +107,55 @@ struct ScoreReviewView: View {
                     RoundedRectangle(cornerRadius: 4)
                         .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
                 )
+                .accessibilityLabel("Score title")
         }
+    }
+
+    private func bindPreviewIfNeeded() {
+        guard !didBindPreview else { return }
+        didBindPreview = true
+        model.onPreviewPitch = { [engine] pitch in
+            engine.previewPitch(pitch)
+        }
+    }
+
+    private func scheduleFixDemoIfNeeded() {
+        #if DEBUG
+        guard runFixDemo, !didRunFixDemo else { return }
+        didRunFixDemo = true
+
+        let noteIndices = model.score.notes.indices.filter { model.score.notes[$0].pitch != nil }
+        guard noteIndices.count >= 3 else {
+            print("[Sightread] fix-demo skipped: fewer than 3 notes")
+            return
+        }
+        let target = noteIndices[2]
+        let step: TimeInterval = 0.6
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * 1) {
+            model.select(eventIndex: target)
+            print("[Sightread] fix-demo select note index=\(target)")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * 2) {
+            model.stepPitch(by: 1)
+            print("[Sightread] fix-demo step up")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * 3) {
+            model.setWrittenAccidental(.sharp)
+            print("[Sightread] fix-demo sharp")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * 4) {
+            model.setDuration(type: .half)
+            print("[Sightread] fix-demo duration=half")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * 5) {
+            if let undoManager, undoManager.canUndo {
+                undoManager.undo()
+            } else {
+                model.undo()
+            }
+            print("[Sightread] fix-demo undo last")
+        }
+        #endif
     }
 }

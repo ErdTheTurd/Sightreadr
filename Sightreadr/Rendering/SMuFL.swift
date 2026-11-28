@@ -46,6 +46,13 @@ enum SMuFL {
     // Dot
     static let augmentationDot = Character(UnicodeScalar(0xE1E7)!)
 
+    // Complete notes (stemmed) for compact UI labels
+    static let noteWhole = Character(UnicodeScalar(0xE1D2)!)
+    static let noteHalfUp = Character(UnicodeScalar(0xE1D3)!)
+    static let noteQuarterUp = Character(UnicodeScalar(0xE1D5)!)
+    static let note8thUp = Character(UnicodeScalar(0xE1D7)!)
+    static let note16thUp = Character(UnicodeScalar(0xE1D9)!)
+
     static func timeSigDigit(_ digit: Int) -> Character {
         let clamped = max(0, min(9, digit))
         return Character(UnicodeScalar(0xE080 + clamped)!)
@@ -77,6 +84,17 @@ enum SMuFL {
         case .quarter: return restQuarter
         case .eighth: return rest8th
         case .sixteenth: return rest16th
+        }
+    }
+
+    /// Stemmed note glyph for duration picker labels.
+    static func durationNote(for type: NoteType) -> Character {
+        switch type {
+        case .whole: return noteWhole
+        case .half: return noteHalfUp
+        case .quarter: return noteQuarterUp
+        case .eighth: return note8thUp
+        case .sixteenth: return note16thUp
         }
     }
 }

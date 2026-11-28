@@ -1,42 +1,56 @@
 import CoreText
 import SwiftUI
 
-/// Scrollable Canvas engraving of a `Score`, with highlight bands and auto-scroll.
+/// Scrollable Canvas engraving of a `Score`, with highlight bands and optional fix-mode selection.
 struct ScoreView: View {
     let score: Score
     var highlightedIDs: Set<Int> = []
+    var selectedIDs: Set<Int> = []
+    var irregularMeasureIndices: Set<Int> = []
+    /// When set, taps select/deselect notes for the fix screen.
+    var onSelectEventIndex: ((Int?) -> Void)? = nil
+    /// Caps paper width on wide / split layouts; paper is centered with even margins.
+    var maxPaperWidth: CGFloat = 720
 
     @State private var laidOut: LaidOutScore?
     @State private var canvasWidth: CGFloat = 400
 
     var body: some View {
         GeometryReader { geo in
-            let width = max(320, geo.size.width)
+            let available = geo.size.width
+            let outerInset: CGFloat = 12
+            let paperWidth = min(maxPaperWidth, max(160, available - outerInset * 2))
+            let contentWidth = max(120, paperWidth - 24)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    ZStack(alignment: .topLeading) {
-                        paperChrome(width: width)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        ZStack(alignment: .topLeading) {
+                            paperChrome(paperWidth: paperWidth, contentWidth: contentWidth)
 
-                        if let laidOut {
-                            let titleOffset = titleBlockHeight
-                            ForEach(laidOut.systems, id: \.index) { system in
-                                Color.clear
-                                    .frame(width: 1, height: max(system.frame.height, 1))
-                                    .id("system-\(system.index)")
-                                    .offset(
-                                        x: 24,
-                                        y: 10 + titleOffset + system.frame.minY
-                                    )
+                            if let laidOut {
+                                ForEach(laidOut.systems, id: \.index) { system in
+                                    Color.clear
+                                        .frame(width: 1, height: max(system.frame.height, 1))
+                                        .id("system-\(system.index)")
+                                        .offset(
+                                            x: 12,
+                                            y: 10 + titleBlockHeight + system.frame.minY
+                                        )
+                                }
                             }
                         }
+                        Spacer(minLength: 0)
                     }
+                    .frame(minWidth: available)
                 }
                 .background(Color(.systemGroupedBackground))
                 .onAppear {
-                    canvasWidth = width
-                    relayout(width: width)
+                    canvasWidth = contentWidth
+                    relayout(width: contentWidth)
                 }
-                .onChange(of: width) { _, w in
+                .onChange(of: contentWidth) { _, w in
                     canvasWidth = w
                     relayout(width: w)
                 }
@@ -45,12 +59,14 @@ struct ScoreView: View {
                 }
                 .onChange(of: highlightedIDs) { _, ids in
                     relayout(width: canvasWidth)
-                    guard !ids.isEmpty, let laidOut else { return }
-                    if let system = laidOut.systems.first(where: { !$0.noteIDs.isDisjoint(with: ids) }) {
-                        withAnimation(.easeInOut(duration: 0.28)) {
-                            proxy.scrollTo("system-\(system.index)", anchor: .center)
-                        }
-                    }
+                    scrollToHighlights(ids, proxy: proxy)
+                }
+                .onChange(of: selectedIDs) { _, ids in
+                    relayout(width: canvasWidth)
+                    scrollToHighlights(ids, proxy: proxy)
+                }
+                .onChange(of: irregularMeasureIndices) { _, _ in
+                    relayout(width: canvasWidth)
                 }
             }
         }
@@ -61,28 +77,35 @@ struct ScoreView: View {
     }
 
     @ViewBuilder
-    private func paperChrome(width: CGFloat) -> some View {
+    private func paperChrome(paperWidth: CGFloat, contentWidth: CGFloat) -> some View {
         VStack(alignment: .center, spacing: 0) {
             titleBlock
                 .padding(.top, 18)
                 .padding(.bottom, 8)
 
-            Canvas { context, size in
-                draw(context: context, size: size)
+            ZStack(alignment: .topLeading) {
+                Canvas { context, size in
+                    draw(context: context, size: size)
+                }
+                .frame(
+                    width: contentWidth,
+                    height: max(laidOut?.contentSize.height ?? 200, 160)
+                )
+
+                if let laidOut, onSelectEventIndex != nil {
+                    interactionOverlay(laidOut: laidOut, contentWidth: contentWidth)
+                }
             }
-            .frame(
-                width: width - 24,
-                height: max(laidOut?.contentSize.height ?? 200, 160)
-            )
+            .frame(width: contentWidth)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
+        .frame(width: paperWidth)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(SightreadTheme.paper)
                 .shadow(color: SightreadTheme.paperShadow, radius: 8, y: 2)
         )
-        .padding(.horizontal, 12)
         .padding(.vertical, 10)
     }
 
@@ -102,16 +125,101 @@ struct ScoreView: View {
         .padding(.horizontal, 20)
     }
 
+    /// Invisible hit targets + empty-paper tap to deselect.
+    @ViewBuilder
+    private func interactionOverlay(laidOut: LaidOutScore, contentWidth: CGFloat) -> some View {
+        let height = max(laidOut.contentSize.height, 160)
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: contentWidth, height: height)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onSelectEventIndex?(nil)
+                }
+
+            ForEach(laidOut.allNoteHits) { hit in
+                let note = score.notes.indices.contains(hit.eventIndex)
+                    ? score.notes[hit.eventIndex]
+                    : nil
+                Color.clear
+                    .frame(width: hit.frame.width, height: hit.frame.height)
+                    .contentShape(Rectangle())
+                    .position(x: hit.frame.midX, y: hit.frame.midY)
+                    .accessibilityElement()
+                    .accessibilityLabel(accessibilityLabel(for: note, measureIndex: hit.measureIndex))
+                    .accessibilityAddTraits(selectedIDs.contains(hit.noteID) ? .isSelected : [])
+                    .accessibilityAction {
+                        onSelectEventIndex?(hit.eventIndex)
+                    }
+                    .onTapGesture {
+                        onSelectEventIndex?(hit.eventIndex)
+                    }
+            }
+
+            ForEach(Array(laidOut.allMeasureBands.enumerated()), id: \.offset) { _, band in
+                if irregularMeasureIndices.contains(band.measureIndex) {
+                    Color.clear
+                        .frame(width: max(1, band.frame.width), height: 8)
+                        .position(
+                            x: band.frame.midX,
+                            y: band.frame.maxY + laidOut.metrics.staffSpace * 0.55
+                        )
+                        .accessibilityLabel(measureWarningLabel(measureIndex: band.measureIndex))
+                }
+            }
+        }
+        .frame(width: contentWidth, height: height, alignment: .topLeading)
+    }
+
+    private func scrollToHighlights(_ ids: Set<Int>, proxy: ScrollViewProxy) {
+        guard !ids.isEmpty, let laidOut else { return }
+        if let system = laidOut.systems.first(where: { !$0.noteIDs.isDisjoint(with: ids) }) {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                proxy.scrollTo("system-\(system.index)", anchor: .center)
+            }
+        }
+    }
+
     private func relayout(width: CGFloat) {
         var metrics = ScoreLayoutMetrics()
         metrics.titleBlockHeight = 0
         metrics.topMargin = 12
         laidOut = ScoreLayout.layout(
             score: score,
-            width: max(280, width - 48),
+            width: max(160, width),
             highlightedIDs: highlightedIDs,
+            selectedIDs: selectedIDs,
+            irregularMeasureIndices: irregularMeasureIndices,
             metrics: metrics
         )
+    }
+
+    private func accessibilityLabel(for note: NoteEvent?, measureIndex: Int) -> String {
+        let measureNumber: Int
+        if score.measures.indices.contains(measureIndex) {
+            measureNumber = score.measures[measureIndex].number
+        } else {
+            measureNumber = measureIndex + 1
+        }
+        guard let note else {
+            return "Note, measure \(measureNumber)"
+        }
+        let dotted = note.dots > 0 ? "Dotted " : ""
+        let typeName = note.type.accessibilityName
+        if let pitch = note.pitch {
+            return "\(dotted)\(typeName.capitalized) note, \(pitch.displayName), measure \(measureNumber)"
+        }
+        return "\(dotted)\(typeName.capitalized) rest, measure \(measureNumber)"
+    }
+
+    private func measureWarningLabel(measureIndex: Int) -> String {
+        let number: Int
+        if score.measures.indices.contains(measureIndex) {
+            number = score.measures[measureIndex].number
+        } else {
+            number = measureIndex + 1
+        }
+        return "Measure \(number) does not match the time signature"
     }
 
     private func draw(context: GraphicsContext, size: CGSize) {
@@ -133,6 +241,16 @@ struct ScoreView: View {
                         Path(roundedRect: rect, cornerRadius: 3),
                         with: .color(SightreadTheme.accentWash)
                     )
+                case .selectionHalo(let rect):
+                    context.fill(
+                        Path(ellipseIn: rect),
+                        with: .color(SightreadTheme.accentWash)
+                    )
+                case .measureWarning(let rect):
+                    var path = Path()
+                    path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                    path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+                    context.stroke(path, with: .color(accent.opacity(0.45)), lineWidth: 1)
                 case .staffLines(let origin, let width):
                     var path = Path()
                     for i in 0..<5 {

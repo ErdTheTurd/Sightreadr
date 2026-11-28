@@ -16,6 +16,12 @@ import Foundation
 /// - `-SROMRAutoRead YES` — after `-SRImportLatest` finishes importing, automatically
 ///   start “Read score” (downloading first if needed; with `-SROMRAutoDownload` that
 ///   needs no taps) and push the review screen when done.
+/// - `-SRReview <fixture-name>` — open the fix / review screen with a library fixture
+///   (e.g. `ode-to-joy`, `c-major-scale`, `little-minuet`) without running OMR.
+/// - `-SRFixDemo YES` — when the review / fix screen appears, select the 3rd note,
+///   step it up once, set it to sharp, change its duration to half, then undo the
+///   last change (~0.6 s between steps), leaving the selection and edit bar visible
+///   for screenshot verification. Use with `-SRReview` (or after OMR reaches review).
 struct LaunchConfiguration: Sendable {
     var scoreID: String?
     var autoplay: Bool
@@ -29,6 +35,10 @@ struct LaunchConfiguration: Sendable {
     var omrAutoDownload: Bool
     /// DEBUG: after import-latest, automatically run Read score → review.
     var omrAutoRead: Bool
+    /// DEBUG: open fix / review with this library fixture id / resource name.
+    var reviewFixture: String?
+    /// DEBUG: scripted fix-screen edits for screenshot verification.
+    var fixDemo: Bool
 
     static func current(
         defaults: UserDefaults = .standard,
@@ -76,9 +86,13 @@ struct LaunchConfiguration: Sendable {
         #if DEBUG
         let omrAutoDownload = bool("SROMRAutoDownload")
         let omrAutoRead = bool("SROMRAutoRead")
+        let reviewFixture = string("SRReview")
+        let fixDemo = bool("SRFixDemo")
         #else
         let omrAutoDownload = false
         let omrAutoRead = false
+        let reviewFixture: String? = nil
+        let fixDemo = false
         #endif
 
         return LaunchConfiguration(
@@ -91,7 +105,9 @@ struct LaunchConfiguration: Sendable {
             openCapture: bool("SRCapture"),
             importLatest: int("SRImportLatest"),
             omrAutoDownload: omrAutoDownload,
-            omrAutoRead: omrAutoRead
+            omrAutoRead: omrAutoRead,
+            reviewFixture: reviewFixture,
+            fixDemo: fixDemo
         )
     }
 

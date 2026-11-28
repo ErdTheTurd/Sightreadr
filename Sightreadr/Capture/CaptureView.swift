@@ -150,7 +150,10 @@ struct CaptureView: View {
             .presentationDetents([.medium, .large])
         }
         .navigationDestination(item: $reviewPayload) { payload in
-            ScoreReviewView(score: payload.score)
+            ScoreReviewView(
+                score: payload.score,
+                runFixDemo: LaunchConfiguration.current().fixDemo
+            )
         }
         .onAppear {
             print("[Sightread] screen=capture")

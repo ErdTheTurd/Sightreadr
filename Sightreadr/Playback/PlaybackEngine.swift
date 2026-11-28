@@ -194,6 +194,26 @@ final class PlaybackEngine {
         logNotice("stop")
     }
 
+    /// Plays a short preview of a single pitch (used by the fix screen after edits).
+    func previewPitch(_ pitch: Pitch, duration: TimeInterval = 0.32) {
+        guard soundFontAvailable else { return }
+        do {
+            try activateSessionAndEngine()
+        } catch {
+            lastError = error.localizedDescription
+            logError("preview failed: \(error.localizedDescription)")
+            return
+        }
+
+        let midi = UInt8(clamping: pitch.midiNumber)
+        melodicSampler.startNote(midi, withVelocity: 88, onChannel: 0)
+        let sampler = melodicSampler
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            sampler.stopNote(midi, onChannel: 0)
+        }
+        logNotice("preview pitch=\(pitch.displayName) midi=\(midi)")
+    }
+
     // MARK: - Soundfont / instrument
 
     private func locateAndLoadSoundFont() {

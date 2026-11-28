@@ -77,7 +77,7 @@ nonisolated struct Pitch: Sendable, Hashable, Equatable {
 }
 
 /// Note duration type as written in MusicXML.
-nonisolated enum NoteType: String, Sendable, Hashable {
+nonisolated enum NoteType: String, Sendable, Hashable, CaseIterable {
     case whole
     case half
     case quarter
@@ -95,6 +95,29 @@ nonisolated enum NoteType: String, Sendable, Hashable {
         }
     }
 
+    /// Duration in quarter-note beats including augmentation dots.
+    func durationBeats(dots: Int = 0) -> Double {
+        var value = beats
+        var addition = beats * 0.5
+        let count = max(0, dots)
+        for _ in 0..<count {
+            value += addition
+            addition *= 0.5
+        }
+        return value
+    }
+
+    /// Spoken name for accessibility, e.g. `"quarter"`.
+    var accessibilityName: String {
+        switch self {
+        case .whole: return "whole"
+        case .half: return "half"
+        case .quarter: return "quarter"
+        case .eighth: return "eighth"
+        case .sixteenth: return "sixteenth"
+        }
+    }
+
     static func from(musicXMLType: String) -> NoteType? {
         switch musicXMLType {
         case "whole": return .whole
@@ -105,6 +128,15 @@ nonisolated enum NoteType: String, Sendable, Hashable {
         default: return nil
         }
     }
+}
+
+/// Explicit accidental chosen in the fix UI (`nil` = none / follow key signature).
+nonisolated enum WrittenAccidental: Int, Sendable, Hashable, CaseIterable {
+    case sharp = 1
+    case natural = 0
+    case flat = -1
+
+    var alter: Int { rawValue }
 }
 
 /// Key signature (circle-of-fifths index and mode).
@@ -199,6 +231,8 @@ nonisolated struct NoteEvent: Sendable, Identifiable, Hashable, Equatable {
     /// Duration in quarter-note beats.
     var durationBeats: Double
     var measureIndex: Int
+    /// Explicit written accidental from the fix UI; `nil` means none (key signature).
+    var writtenAccidental: WrittenAccidental? = nil
 }
 
 /// A complete parsed score ready for playback and display.

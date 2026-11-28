@@ -36,7 +36,30 @@ enum ScoreDrawCommand: Sendable {
     case finalBarline(x: CGFloat, top: CGFloat, bottom: CGFloat)
     case brace(x: CGFloat, top: CGFloat, bottom: CGFloat)
     case highlightBand(CGRect)
+    case selectionHalo(CGRect)
+    case measureWarning(CGRect)
     case tie(from: CGPoint, to: CGPoint, upward: Bool, highlighted: Bool)
+}
+
+/// Hit target for a laid-out note or rest, with stable identity back to the model.
+struct LaidOutNoteHit: Sendable, Identifiable, Hashable {
+    /// Index into `Score.notes` (stable for the current score snapshot).
+    var eventIndex: Int
+    /// `NoteEvent.id`.
+    var noteID: Int
+    /// Staff / part number (1-based).
+    var staff: Int
+    var measureIndex: Int
+    /// Hit frame in the layout (canvas) coordinate space.
+    var frame: CGRect
+
+    var id: Int { eventIndex }
+}
+
+/// Horizontal band of a measure within a system (for fullness markers).
+struct LaidOutMeasureBand: Sendable, Hashable {
+    var measureIndex: Int
+    var frame: CGRect
 }
 
 struct LaidOutSystem: Sendable {
@@ -44,6 +67,8 @@ struct LaidOutSystem: Sendable {
     var frame: CGRect
     var measureIndices: [Int]
     var noteIDs: Set<Int>
+    var noteHits: [LaidOutNoteHit]
+    var measureBands: [LaidOutMeasureBand]
     var commands: [ScoreDrawCommand]
 }
 
@@ -53,6 +78,30 @@ struct LaidOutScore: Sendable {
     var contentSize: CGSize
     var systems: [LaidOutSystem]
     var metrics: ScoreLayoutMetrics
+
+    var allNoteHits: [LaidOutNoteHit] {
+        systems.flatMap(\.noteHits)
+    }
+
+    var allMeasureBands: [LaidOutMeasureBand] {
+        systems.flatMap(\.measureBands)
+    }
+
+    func noteHit(at point: CGPoint) -> LaidOutNoteHit? {
+        // Prefer the closest hit whose frame contains the point (or is near it).
+        var best: (LaidOutNoteHit, CGFloat)?
+        for hit in allNoteHits {
+            let expanded = hit.frame.insetBy(dx: -4, dy: -4)
+            guard expanded.contains(point) else { continue }
+            let dx = point.x - hit.frame.midX
+            let dy = point.y - hit.frame.midY
+            let dist = dx * dx + dy * dy
+            if best == nil || dist < best!.1 {
+                best = (hit, dist)
+            }
+        }
+        return best?.0
+    }
 }
 
 /// One rhythmic column inside a measure (aligned across staves).
@@ -70,11 +119,14 @@ enum ScoreLayout {
         score: Score,
         width: CGFloat,
         highlightedIDs: Set<Int> = [],
+        selectedIDs: Set<Int> = [],
+        irregularMeasureIndices: Set<Int> = [],
         metrics: ScoreLayoutMetrics = ScoreLayoutMetrics()
     ) -> LaidOutScore {
         let usable = max(120, width - metrics.leftMargin - metrics.rightMargin)
         let staffCount = max(1, score.staffCount)
         let measureWidths = score.measures.map { naturalWidth(of: $0, in: score, metrics: metrics) }
+        let accentIDs = highlightedIDs.union(selectedIDs)
 
         var systems: [LaidOutSystem] = []
         var measureIndex = 0
@@ -127,7 +179,9 @@ enum ScoreLayout {
                 isLastSystem: isLastSystem,
                 frame: frame,
                 showTime: showTime,
-                highlightedIDs: highlightedIDs,
+                highlightedIDs: accentIDs,
+                selectedIDs: selectedIDs,
+                irregularMeasureIndices: irregularMeasureIndices,
                 metrics: metrics
             )
             systems.append(built)
@@ -317,10 +371,14 @@ enum ScoreLayout {
         frame: CGRect,
         showTime: Bool,
         highlightedIDs: Set<Int>,
+        selectedIDs: Set<Int>,
+        irregularMeasureIndices: Set<Int>,
         metrics: ScoreLayoutMetrics
     ) -> LaidOutSystem {
         var commands: [ScoreDrawCommand] = []
         var noteIDs = Set<Int>()
+        var noteHits: [LaidOutNoteHit] = []
+        var measureBands: [LaidOutMeasureBand] = []
         let staffCount = max(1, score.staffCount)
         let staffOrigins = staffOrigins(in: frame, staffCount: staffCount, metrics: metrics)
 
@@ -393,15 +451,35 @@ enum ScoreLayout {
                 width: mw,
                 staffOrigins: staffOrigins,
                 highlightedIDs: highlightedIDs,
+                selectedIDs: selectedIDs,
                 metrics: metrics,
                 commands: &commands,
                 noteIDs: &noteIDs,
+                noteHits: &noteHits,
                 notePositions: &notePositions,
                 noteStemUp: &noteStemUp
             )
 
             let top = staffOrigins.first!.y
             let bottom = staffOrigins.last!.y + metrics.staffHeight
+            let bandFrame = CGRect(
+                x: measureX,
+                y: top,
+                width: mw,
+                height: max(1, bottom - top)
+            )
+            measureBands.append(LaidOutMeasureBand(measureIndex: mi, frame: bandFrame))
+
+            if irregularMeasureIndices.contains(mi) {
+                let warning = CGRect(
+                    x: measureX + metrics.staffSpace * 0.2,
+                    y: bottom + metrics.staffSpace * 0.35,
+                    width: max(0, mw - metrics.staffSpace * 0.4),
+                    height: 1
+                )
+                commands.append(.measureWarning(warning))
+            }
+
             // Justified (non-last) systems: rightmost barline sits flush at the right margin.
             let barX: CGFloat
             if !isLastSystem && isLastOnSystem {
@@ -424,8 +502,8 @@ enum ScoreLayout {
             commands.insert(.staffLines(origin: origin, width: staffWidth), at: 0)
         }
 
-        // Highlight bands from note positions
-        for (id, point) in notePositions where highlightedIDs.contains(id) {
+        // Playback highlight bands (not selection — selection uses a notehead halo).
+        for (id, point) in notePositions where highlightedIDs.contains(id) && !selectedIDs.contains(id) {
             let band = CGRect(
                 x: point.x - metrics.staffSpace * 1.1,
                 y: frame.minY - metrics.staffSpace * 0.4,
@@ -453,6 +531,8 @@ enum ScoreLayout {
             frame: frame,
             measureIndices: measureIndices,
             noteIDs: noteIDs,
+            noteHits: noteHits,
+            measureBands: measureBands,
             commands: commands
         )
     }
@@ -595,13 +675,15 @@ enum ScoreLayout {
         width: CGFloat,
         staffOrigins: [CGPoint],
         highlightedIDs: Set<Int>,
+        selectedIDs: Set<Int>,
         metrics: ScoreLayoutMetrics,
         commands: inout [ScoreDrawCommand],
         noteIDs: inout Set<Int>,
+        noteHits: inout [LaidOutNoteHit],
         notePositions: inout [Int: CGPoint],
         noteStemUp: inout [Int: Bool]
     ) {
-        let notes = score.notes.filter { $0.measureIndex == measure.index }
+        let notes = score.notes.enumerated().filter { $0.element.measureIndex == measure.index }
         let columns = onsetColumns(for: measure, in: score)
         let xByOnset = onsetXPositions(
             columns: columns,
@@ -620,8 +702,8 @@ enum ScoreLayout {
         }
 
         // Group non-chord notes by onset+staff+voice so chords share one stem.
-        let nonChord = notes.filter { !$0.isChord }
-        for note in nonChord {
+        let nonChord = notes.filter { !$0.element.isChord }
+        for (eventIndex, note) in nonChord {
             let nx = xByOnset[note.onsetBeats]
                 ?? (originX + metrics.measureLeftPad)
             let staffIdx = max(0, min(staffOrigins.count - 1, note.staff - 1))
@@ -629,11 +711,22 @@ enum ScoreLayout {
             let clef = measure.attributes.clefs[note.staff]
                 ?? (note.staff == 2 ? Clef(sign: "F", line: 4, staff: 2) : Clef())
             let highlighted = highlightedIDs.contains(note.id)
+            let selected = selectedIDs.contains(note.id)
             noteIDs.insert(note.id)
 
             if let pitch = note.pitch {
                 let y = staffY(pitch: pitch, clef: clef, staffOriginY: origin.y, metrics: metrics)
                 notePositions[note.id] = CGPoint(x: nx, y: y)
+                appendHit(
+                    eventIndex: eventIndex,
+                    note: note,
+                    anchor: CGPoint(x: nx, y: y),
+                    metrics: metrics,
+                    noteHits: &noteHits
+                )
+                if selected {
+                    appendSelectionHalo(at: CGPoint(x: nx, y: y), metrics: metrics, commands: &commands)
+                }
 
                 let head = SMuFL.notehead(for: note.type)
                 let noteheadWidth = metrics.noteheadWidth
@@ -649,11 +742,13 @@ enum ScoreLayout {
                     commands: &commands
                 )
 
-                // Accidental if needed
+                // Accidental if needed (or forced by explicit written accidental)
                 let key = "\(note.staff)-\(pitch.step.rawValue)"
                 let current = alterState[key] ?? 0
-                if pitch.alter != current {
-                    if let acc = SMuFL.accidental(alter: pitch.alter) {
+                let forceAccidental = note.writtenAccidental != nil
+                if forceAccidental || pitch.alter != current {
+                    let alterToDraw = note.writtenAccidental?.alter ?? pitch.alter
+                    if let acc = SMuFL.accidental(alter: alterToDraw) {
                         commands.append(
                             .glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: y), highlighted)
                         )
@@ -665,20 +760,30 @@ enum ScoreLayout {
 
                 // Chord heads share stem
                 let chordNotes = notes.filter {
-                    $0.isChord
-                        && $0.onsetBeats == note.onsetBeats
-                        && $0.staff == note.staff
-                        && $0.voice == note.voice
+                    $0.element.isChord
+                        && $0.element.onsetBeats == note.onsetBeats
+                        && $0.element.staff == note.staff
+                        && $0.element.voice == note.voice
                 }
                 var stemPitches = [pitch]
                 var anyHighlighted = highlighted
-                for cn in chordNotes {
+                for (chordEventIndex, cn) in chordNotes {
                     guard let cp = cn.pitch else { continue }
                     noteIDs.insert(cn.id)
                     let cy = staffY(pitch: cp, clef: clef, staffOriginY: origin.y, metrics: metrics)
                     notePositions[cn.id] = CGPoint(x: nx, y: cy)
+                    appendHit(
+                        eventIndex: chordEventIndex,
+                        note: cn,
+                        anchor: CGPoint(x: nx, y: cy),
+                        metrics: metrics,
+                        noteHits: &noteHits
+                    )
                     let ch = highlightedIDs.contains(cn.id)
                     if ch { anyHighlighted = true }
+                    if selectedIDs.contains(cn.id) {
+                        appendSelectionHalo(at: CGPoint(x: nx, y: cy), metrics: metrics, commands: &commands)
+                    }
                     appendLedgers(
                         pitch: cp,
                         clef: clef,
@@ -689,8 +794,10 @@ enum ScoreLayout {
                     )
                     let ckey = "\(cn.staff)-\(cp.step.rawValue)"
                     let ccur = alterState[ckey] ?? 0
-                    if cp.alter != ccur {
-                        if let acc = SMuFL.accidental(alter: cp.alter) {
+                    let cForce = cn.writtenAccidental != nil
+                    if cForce || cp.alter != ccur {
+                        let alterToDraw = cn.writtenAccidental?.alter ?? cp.alter
+                        if let acc = SMuFL.accidental(alter: alterToDraw) {
                             commands.append(
                                 .glyph(acc, CGPoint(x: nx - metrics.staffSpace * 1.15, y: cy), ch)
                             )
@@ -709,7 +816,7 @@ enum ScoreLayout {
                     : positions[0]
                 let stemUp = extremePos < 4
                 noteStemUp[note.id] = stemUp
-                for cn in chordNotes {
+                for (_, cn) in chordNotes {
                     noteStemUp[cn.id] = stemUp
                 }
 
@@ -748,17 +855,68 @@ enum ScoreLayout {
                 }
                 let restY = staffY(position: restPosition, staffOriginY: origin.y, metrics: metrics)
                 notePositions[note.id] = CGPoint(x: nx, y: restY)
-                commands.append(.glyph(SMuFL.rest(for: note.type), CGPoint(x: nx, y: restY), false))
+                appendHit(
+                    eventIndex: eventIndex,
+                    note: note,
+                    anchor: CGPoint(x: nx, y: restY),
+                    metrics: metrics,
+                    noteHits: &noteHits
+                )
+                if selected {
+                    appendSelectionHalo(at: CGPoint(x: nx, y: restY), metrics: metrics, commands: &commands)
+                }
+                commands.append(.glyph(SMuFL.rest(for: note.type), CGPoint(x: nx, y: restY), highlighted))
                 if note.dots > 0 {
                     for d in 0..<note.dots {
                         let dx = metrics.staffSpace * 1.6 + CGFloat(d) * metrics.staffSpace * 0.7
                         commands.append(
-                            .glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: restY), false)
+                            .glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: restY), highlighted)
                         )
                     }
                 }
             }
         }
+    }
+
+    private static func appendHit(
+        eventIndex: Int,
+        note: NoteEvent,
+        anchor: CGPoint,
+        metrics: ScoreLayoutMetrics,
+        noteHits: inout [LaidOutNoteHit]
+    ) {
+        let w = metrics.staffSpace * 2.6
+        let h = metrics.staffSpace * 3.0
+        let frame = CGRect(
+            x: anchor.x - metrics.staffSpace * 0.6,
+            y: anchor.y - h * 0.5,
+            width: w,
+            height: h
+        )
+        noteHits.append(
+            LaidOutNoteHit(
+                eventIndex: eventIndex,
+                noteID: note.id,
+                staff: note.staff,
+                measureIndex: note.measureIndex,
+                frame: frame
+            )
+        )
+    }
+
+    private static func appendSelectionHalo(
+        at point: CGPoint,
+        metrics: ScoreLayoutMetrics,
+        commands: inout [ScoreDrawCommand]
+    ) {
+        let side = metrics.staffSpace * 2.8
+        let rect = CGRect(
+            x: point.x - side * 0.25,
+            y: point.y - side * 0.5,
+            width: side,
+            height: side
+        )
+        commands.insert(.selectionHalo(rect), at: 0)
     }
 
     /// Emits stem (and flag) for every non-whole note — highlighted or not.
