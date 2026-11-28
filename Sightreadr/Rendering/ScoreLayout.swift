@@ -192,13 +192,14 @@ enum ScoreLayout {
         let firstMeasure = score.measures[measureIndices[0]]
         var x = frame.minX + (staffCount > 1 ? metrics.staffSpace * 1.2 : 0)
 
-        // Clefs
+        // Clefs — G origin on line 2 (pos 2), F origin on line 4 (pos 6)
         for (staffNum, origin) in staffOrigins.enumerated() {
             let staff = staffNum + 1
             let clef = firstMeasure.attributes.clefs[staff]
                 ?? (staff == 2 ? Clef(sign: "F", line: 4, staff: 2) : Clef())
-            let glyph = clef.sign.uppercased() == "F" ? SMuFL.fClef : SMuFL.gClef
-            let clefY = origin.y + metrics.staffHeight * 0.5
+            let isFClef = clef.sign.uppercased() == "F"
+            let glyph = isFClef ? SMuFL.fClef : SMuFL.gClef
+            let clefY = staffY(position: isFClef ? 6 : 2, staffOriginY: origin.y, metrics: metrics)
             commands.append(.glyph(glyph, CGPoint(x: x + metrics.staffSpace * 0.2, y: clefY), false))
         }
         x += metrics.staffSpace * 4.2
@@ -398,9 +399,9 @@ enum ScoreLayout {
         let beatsStr = String(time.beats)
         let typeStr = String(time.beatType)
         for origin in staffOrigins {
-            let midY = origin.y + metrics.staffHeight * 0.5
-            let topY = midY - metrics.staffSpace * 1.0
-            let botY = midY + metrics.staffSpace * 1.0
+            // Digits centred on middle line: top at mid−1sp (pos 6), bottom at mid+1sp (pos 2)
+            let topY = staffY(position: 6, staffOriginY: origin.y, metrics: metrics)
+            let botY = staffY(position: 2, staffOriginY: origin.y, metrics: metrics)
             var dx: CGFloat = 0
             for ch in beatsStr {
                 if let d = ch.wholeNumberValue {
@@ -465,11 +466,15 @@ enum ScoreLayout {
                 let y = staffY(pitch: pitch, clef: clef, staffOriginY: origin.y, metrics: metrics)
                 notePositions[note.id] = CGPoint(x: nx, y: y)
 
+                let head = SMuFL.notehead(for: note.type)
+                let noteheadWidth = BravuraGlyph.advance(for: head, size: metrics.glyphSize)
+                let headMidX = nx + noteheadWidth * 0.5
+
                 // Ledger lines
                 appendLedgers(
                     pitch: pitch,
                     clef: clef,
-                    midX: nx + metrics.staffSpace * 0.55,
+                    midX: headMidX,
                     staffOriginY: origin.y,
                     metrics: metrics,
                     commands: &commands
@@ -485,7 +490,6 @@ enum ScoreLayout {
                     alterState[key] = pitch.alter
                 }
 
-                let head = SMuFL.notehead(for: note.type)
                 commands.append(.glyph(head, CGPoint(x: nx, y: y), highlighted))
 
                 let stemUp = shouldStemUp(pitch: pitch, clef: clef)
@@ -505,7 +509,7 @@ enum ScoreLayout {
                     appendLedgers(
                         pitch: cp,
                         clef: clef,
-                        midX: nx + metrics.staffSpace * 0.55,
+                        midX: headMidX,
                         staffOriginY: origin.y,
                         metrics: metrics,
                         commands: &commands
@@ -529,9 +533,8 @@ enum ScoreLayout {
                     }
                     let extreme = stemUp ? (ys.min() ?? y) : (ys.max() ?? y)
                     let stemLen = metrics.staffSpace * 3.5
-                    let headRight = nx + metrics.staffSpace * 1.15
-                    let headLeft = nx + metrics.staffSpace * 0.05
-                    let stemX = stemUp ? headRight : headLeft
+                    // Stem up at right edge of notehead; stem down at left edge
+                    let stemX = stemUp ? nx + noteheadWidth : nx
                     let stemEndY = stemUp ? extreme - stemLen : extreme + stemLen
                     commands.append(
                         .stem(
@@ -557,19 +560,19 @@ enum ScoreLayout {
                         .map { staffY(pitch: $0, clef: clef, staffOriginY: origin.y, metrics: metrics) }
                         .min() ?? y
                     for d in 0..<note.dots {
-                        let dx = metrics.staffSpace * 1.5 + CGFloat(d) * metrics.staffSpace * 0.7
+                        let dx = noteheadWidth + metrics.staffSpace * 0.35 + CGFloat(d) * metrics.staffSpace * 0.7
                         commands.append(.glyph(SMuFL.augmentationDot, CGPoint(x: nx + dx, y: topMost), highlighted))
                     }
                 }
             } else {
-                // Rest
-                let midY = origin.y + metrics.staffHeight * 0.5
-                let restY: CGFloat
+                // Rest — whole hangs from 4th line; half sits on middle; others centred on middle
+                let restPosition: Int
                 switch note.type {
-                case .whole: restY = origin.y + metrics.staffSpace * 1.0
-                case .half: restY = origin.y + metrics.staffSpace * 2.0
-                default: restY = midY
+                case .whole: restPosition = 6
+                case .half: restPosition = 4
+                default: restPosition = 4
                 }
+                let restY = staffY(position: restPosition, staffOriginY: origin.y, metrics: metrics)
                 notePositions[note.id] = CGPoint(x: nx, y: restY)
                 commands.append(.glyph(SMuFL.rest(for: note.type), CGPoint(x: nx, y: restY), false))
                 if note.dots > 0 {
@@ -623,22 +626,29 @@ enum ScoreLayout {
         return 4 * 7 + PitchStep.e.letterIndex
     }
 
+    /// Staff Y for a half-space position. Position 0 = bottom line; each step = ½ staff space upward.
+    static func staffY(
+        position: Int,
+        staffOriginY: CGFloat,
+        metrics: ScoreLayoutMetrics
+    ) -> CGFloat {
+        staffOriginY + metrics.staffHeight - CGFloat(position) * (metrics.staffSpace * 0.5)
+    }
+
     static func staffY(
         pitch: Pitch,
         clef: Clef,
         staffOriginY: CGFloat,
         metrics: ScoreLayoutMetrics
     ) -> CGFloat {
-        let stepsFromBottom = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
-        // Each diatonic step = 0.5 staffSpace; bottom line at staffOriginY + staffHeight
-        let bottomY = staffOriginY + metrics.staffHeight
-        return bottomY - CGFloat(stepsFromBottom) * (metrics.staffSpace * 0.5)
+        let position = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
+        return staffY(position: position, staffOriginY: staffOriginY, metrics: metrics)
     }
 
     private static func shouldStemUp(pitch: Pitch, clef: Clef) -> Bool {
-        let stepsFromBottom = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
-        // Middle line is step 4; at or above → stem down
-        return stepsFromBottom < 4
+        let position = diatonicIndex(pitch) - bottomLineDiatonic(clef: clef)
+        // Below middle line (pos 4) → stem up; at or above → stem down
+        return position < 4
     }
 
     private static func appendLedgers(
@@ -656,7 +666,7 @@ enum ScoreLayout {
             var s = 10
             while s <= steps {
                 if s % 2 == 0 {
-                    let y = staffOriginY + metrics.staffHeight - CGFloat(s) * (metrics.staffSpace * 0.5)
+                    let y = staffY(position: s, staffOriginY: staffOriginY, metrics: metrics)
                     commands.append(.ledgerLine(midX: midX, y: y, halfWidth: half))
                 }
                 s += 1
@@ -667,7 +677,7 @@ enum ScoreLayout {
             var s = -2
             while s >= steps {
                 if s % 2 == 0 {
-                    let y = staffOriginY + metrics.staffHeight - CGFloat(s) * (metrics.staffSpace * 0.5)
+                    let y = staffY(position: s, staffOriginY: staffOriginY, metrics: metrics)
                     commands.append(.ledgerLine(midX: midX, y: y, halfWidth: half))
                 }
                 s -= 1

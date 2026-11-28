@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 /// Scrollable Canvas engraving of a `Score`, with highlight bands and auto-scroll.
@@ -116,9 +117,12 @@ struct ScoreView: View {
     private func draw(context: GraphicsContext, size: CGSize) {
         guard let laidOut else { return }
         let metrics = laidOut.metrics
-        let font = Font.custom("Bravura", size: metrics.glyphSize)
         let ink = SightreadTheme.ink
         let accent = SightreadTheme.accent
+        let staffLineWidth = metrics.staffSpace * 0.13
+        let ledgerLineWidth = metrics.staffSpace * 0.16
+        let barlineWidth = metrics.staffSpace * 0.16
+        let stemWidth = metrics.staffSpace * 0.12
 
         for system in laidOut.systems {
             for command in system.commands {
@@ -135,27 +139,27 @@ struct ScoreView: View {
                         path.move(to: CGPoint(x: origin.x, y: y))
                         path.addLine(to: CGPoint(x: origin.x + width, y: y))
                     }
-                    context.stroke(path, with: .color(ink.opacity(0.85)), lineWidth: 1)
+                    context.stroke(path, with: .color(ink.opacity(0.85)), lineWidth: staffLineWidth)
                 case .ledgerLine(let midX, let y, let halfWidth):
                     var path = Path()
                     path.move(to: CGPoint(x: midX - halfWidth, y: y))
                     path.addLine(to: CGPoint(x: midX + halfWidth, y: y))
-                    context.stroke(path, with: .color(ink), lineWidth: 1)
+                    context.stroke(path, with: .color(ink), lineWidth: ledgerLineWidth)
                 case .stem(let from, let to, let highlighted):
                     var path = Path()
                     path.move(to: from)
                     path.addLine(to: to)
-                    context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: 1.2)
+                    context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: stemWidth)
                 case .barline(let x, let top, let bottom, _):
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: top))
                     path.addLine(to: CGPoint(x: x, y: bottom))
-                    context.stroke(path, with: .color(ink), lineWidth: 1.1)
+                    context.stroke(path, with: .color(ink), lineWidth: barlineWidth)
                 case .finalBarline(let x, let top, let bottom):
                     var thin = Path()
                     thin.move(to: CGPoint(x: x - metrics.staffSpace * 0.55, y: top))
                     thin.addLine(to: CGPoint(x: x - metrics.staffSpace * 0.55, y: bottom))
-                    context.stroke(thin, with: .color(ink), lineWidth: 1.1)
+                    context.stroke(thin, with: .color(ink), lineWidth: barlineWidth)
                     var thick = Path()
                     thick.move(to: CGPoint(x: x, y: top))
                     thick.addLine(to: CGPoint(x: x, y: bottom))
@@ -180,16 +184,80 @@ struct ScoreView: View {
                     )
                     context.stroke(path, with: .color(highlighted ? accent : ink), lineWidth: 1.1)
                 case .glyph(let character, let point, let highlighted):
-                    let resolved = context.resolve(
-                        Text(String(character))
-                            .font(font)
-                            .foregroundStyle(highlighted ? accent : ink)
-                    )
-                    let drawPoint = CGPoint(x: point.x, y: point.y - metrics.glyphSize * 0.38)
-                    context.draw(resolved, at: drawPoint, anchor: .topLeading)
+                    if let path = BravuraGlyph.path(for: character, size: metrics.glyphSize, at: point) {
+                        context.fill(path, with: .color(highlighted ? accent : ink))
+                    }
                 }
             }
         }
         _ = size
+    }
+}
+
+/// CoreText outline drawing for SMuFL / Bravura glyphs.
+/// Paths are cached per (codepoint, size); each draw flips y-up → y-down and
+/// places the glyph origin (baseline) at the target point.
+enum BravuraGlyph {
+    private struct CacheKey: Hashable {
+        var codepoint: UInt32
+        var sizeBits: UInt64
+    }
+
+    private static var outlineCache: [CacheKey: CGPath] = [:]
+    private static var advanceCache: [CacheKey: CGFloat] = [:]
+    private static var fontCache: [UInt64: CTFont] = [:]
+
+    static func path(for character: Character, size: CGFloat, at point: CGPoint) -> Path? {
+        guard let outline = outline(for: character, size: size) else { return nil }
+        var transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: point.x, ty: point.y)
+        guard let transformed = outline.copy(using: &transform) else { return nil }
+        return Path(transformed)
+    }
+
+    static func advance(for character: Character, size: CGFloat) -> CGFloat {
+        guard let scalar = character.unicodeScalars.first else {
+            return size * 0.28
+        }
+        let key = CacheKey(codepoint: scalar.value, sizeBits: UInt64(size.bitPattern))
+        if let cached = advanceCache[key] { return cached }
+
+        let font = bravuraFont(size: size)
+        var chars = Array(String(character).utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        guard !chars.isEmpty,
+              CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count) else {
+            return size * 0.28
+        }
+        var advances = [CGSize](repeating: .zero, count: glyphs.count)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        let width = advances.first?.width ?? size * 0.28
+        advanceCache[key] = width
+        return width
+    }
+
+    private static func outline(for character: Character, size: CGFloat) -> CGPath? {
+        guard let scalar = character.unicodeScalars.first else { return nil }
+        let key = CacheKey(codepoint: scalar.value, sizeBits: UInt64(size.bitPattern))
+        if let cached = outlineCache[key] { return cached }
+
+        let font = bravuraFont(size: size)
+        var chars = Array(String(character).utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        guard !chars.isEmpty,
+              CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count),
+              let glyph = glyphs.first,
+              let path = CTFontCreatePathForGlyph(font, glyph, nil) else {
+            return nil
+        }
+        outlineCache[key] = path
+        return path
+    }
+
+    private static func bravuraFont(size: CGFloat) -> CTFont {
+        let bits = UInt64(size.bitPattern)
+        if let cached = fontCache[bits] { return cached }
+        let font = CTFontCreateWithName("Bravura" as CFString, size, nil)
+        fontCache[bits] = font
+        return font
     }
 }
