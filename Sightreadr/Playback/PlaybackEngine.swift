@@ -62,6 +62,7 @@ final class PlaybackEngine {
     private let audioEngine = AVAudioEngine()
     private let melodicSampler = AVAudioUnitSampler()
     private let clickSampler = AVAudioUnitSampler()
+    private var graphPrepared = false
     private var engineStarted = false
     private var soundFontAvailable = false
 
@@ -85,10 +86,8 @@ final class PlaybackEngine {
     // MARK: - Init
 
     init() {
-        audioEngine.attach(melodicSampler)
-        audioEngine.attach(clickSampler)
-        audioEngine.connect(melodicSampler, to: audioEngine.mainMixerNode, format: nil)
-        audioEngine.connect(clickSampler, to: audioEngine.mainMixerNode, format: nil)
+        // Do not touch mainMixerNode / outputNode here — accessing them instantiates
+        // RemoteIO and can SIGABRT if the audio server RPC times out during launch.
         locateAndLoadSoundFont()
     }
 
@@ -301,10 +300,22 @@ final class PlaybackEngine {
         }
     }
 
+    /// Attaches samplers and connects them to the mixer. Touching `mainMixerNode`
+    /// spins up RemoteIO, so this must not run until audio is actually needed.
+    private func prepareAudioGraphIfNeeded() {
+        guard !graphPrepared else { return }
+        audioEngine.attach(melodicSampler)
+        audioEngine.attach(clickSampler)
+        audioEngine.connect(melodicSampler, to: audioEngine.mainMixerNode, format: nil)
+        audioEngine.connect(clickSampler, to: audioEngine.mainMixerNode, format: nil)
+        graphPrepared = true
+    }
+
     private func activateSessionAndEngine() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback)
         try session.setActive(true)
+        prepareAudioGraphIfNeeded()
         if !engineStarted {
             try audioEngine.start()
             engineStarted = true
