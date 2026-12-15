@@ -104,7 +104,7 @@ nonisolated enum SymbolsToScore {
                     var stepDs: [Double] = []
                     for s in list {
                         guard let d = durationQuarters(of: s.rhythm) else { continue }
-                        let staff = s.position == "lower" ? 2 : 1
+                        let staff = staffNumber(for: s.position)
                         stepDs.append(d)
                         if s.rhythm.hasPrefix("rest") {
                             ev.append(
@@ -350,6 +350,7 @@ nonisolated enum SymbolsToScore {
     }
 
     /// Same grouping as events(); returns (type, dots, isChord) per emitted event.
+    /// OMR `"chord"` can join simultaneous notes across staves; Score `isChord` is same-staff only.
     private static func typedNotes(from systems: [SystemSymbols]) -> [(NoteType, Int, Bool)] {
         var out: [(NoteType, Int, Bool)] = []
         for sysm in systems {
@@ -380,14 +381,23 @@ nonisolated enum SymbolsToScore {
             }
             for g in groups {
                 guard case .notes(let list) = g else { continue }
-                for (idx, s) in list.enumerated() {
+                var seenStaff = Set<Int>()
+                for s in list {
                     guard durationQuarters(of: s.rhythm) != nil else { continue }
                     let (type, dots) = noteTypeAndDots(rhythm: s.rhythm)
-                    out.append((type, dots, idx > 0))
+                    let staff = staffNumber(for: s.position)
+                    // First event on this staff at the shared onset is primary; rest are chords.
+                    let isChord = seenStaff.contains(staff)
+                    seenStaff.insert(staff)
+                    out.append((type, dots, isChord))
                 }
             }
         }
         return out
+    }
+
+    private static func staffNumber(for position: String) -> Int {
+        position == "lower" ? 2 : 1
     }
 
     private static func resolvePitch(
