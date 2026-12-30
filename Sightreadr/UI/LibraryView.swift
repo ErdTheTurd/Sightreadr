@@ -49,7 +49,7 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Sightread")
+        .navigationTitle("Sightreadr")
         .navigationBarTitleDisplayMode(.large)
         .onAppear {
             print("[Sightread] screen=library")

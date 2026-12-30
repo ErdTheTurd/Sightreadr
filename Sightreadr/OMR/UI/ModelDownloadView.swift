@@ -45,7 +45,7 @@ struct ModelDownloadView: View {
 
     private var contentColumn: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Teach Sightread to read music")
+            Text("Teach Sightreadr to read music")
                 .font(.system(.title2, design: .serif).weight(.semibold))
                 .foregroundStyle(SightreadTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)

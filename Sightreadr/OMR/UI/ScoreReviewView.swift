@@ -8,7 +8,6 @@ struct ScoreReviewView: View {
     @State private var model: ScoreEditModel
     @State private var didRunFixDemo = false
     @State private var didBindPreview = false
-    @State private var editBarHeight: CGFloat = 0
 
     private let runFixDemo: Bool
 
@@ -19,7 +18,7 @@ struct ScoreReviewView: View {
 
     var body: some View {
         @Bindable var model = model
-        ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
                 titleField(model: model)
                     .padding(.horizontal, 16)
@@ -34,28 +33,14 @@ struct ScoreReviewView: View {
                     onSelectEventIndex: { index in
                         model.select(eventIndex: index)
                     },
-                    bottomContentInset: model.selectedNote != nil ? editBarHeight : 0
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
+        }
+            // Lay the edit bar out below the score instead of overlaying it, so it never
+            // covers the bass staff (which it did in landscape).
             if model.selectedNote != nil {
                 ScoreNoteEditBar(model: model)
-                    .background {
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: EditBarHeightKey.self,
-                                value: geo.size.height
-                            )
-                        }
-                    }
             }
-        }
-        .onPreferenceChange(EditBarHeightKey.self) { height in
-            editBarHeight = height
-        }
-        .onChange(of: model.selectedNote?.id) { _, newID in
-            if newID == nil { editBarHeight = 0 }
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Fix")
@@ -180,9 +165,3 @@ struct ScoreReviewView: View {
     }
 }
 
-private enum EditBarHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}

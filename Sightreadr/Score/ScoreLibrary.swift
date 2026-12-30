@@ -29,7 +29,7 @@ nonisolated final class ScoreLibrary: @unchecked Sendable {
         ScoreLibraryItem(
             id: "little-minuet",
             title: "Little Minuet",
-            subtitle: "Sightread sample",
+            subtitle: "Sightreadr sample",
             resourceName: "little-minuet"
         ),
     ]
