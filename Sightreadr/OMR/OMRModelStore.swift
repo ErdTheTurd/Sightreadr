@@ -42,6 +42,8 @@ final class OMRModelStore {
     private let fileManager: FileManager
     private var downloadTask: Task<Void, Never>?
     private var activeSession: URLSession?
+    /// Retained so pause can cancel it. Bytes already written stay in the partial file.
+    private var activeDataTask: URLSessionDataTask?
     /// Set by `cancelDownload` so a pause is not reported as a hard failure.
     private var userCancelled = false
     private let logger = Logger(subsystem: "com.sightread.app", category: "omr")
@@ -99,12 +101,15 @@ final class OMRModelStore {
         }
     }
 
-    /// Pauses an in-flight download. Resume data is kept so `startDownload` can continue.
+    /// Pauses an in-flight download. Bytes already received stay in the model's partial
+    /// file, so `startDownload` continues from there with an HTTP Range request.
     func cancelDownload() {
         userCancelled = true
-        downloadTask?.cancel()
-        activeSession?.invalidateAndCancel()
+        activeDataTask?.cancel()
+        activeDataTask = nil
+        activeSession?.finishTasksAndInvalidate()
         activeSession = nil
+        downloadTask?.cancel()
         downloadTask = nil
         if !isVerifiedOnDisk() {
             state = .notDownloaded
@@ -129,8 +134,18 @@ final class OMRModelStore {
         return caches.appendingPathComponent("OMRModelResume", isDirectory: true)
     }
 
-    private func resumeDataURL(for model: ModelFile) -> URL {
-        resumeCacheDirectory.appendingPathComponent(model.name + ".resume")
+    /// Bytes received so far for a model that has not finished downloading.
+    private func partialDataURL(for model: ModelFile) -> URL {
+        resumeCacheDirectory.appendingPathComponent(model.name + ".partial")
+    }
+
+    private func fileSize(_ url: URL) -> Int64 {
+        guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64
+        else {
+            return 0
+        }
+        return size
     }
 
     // MARK: - Download pipeline
@@ -143,7 +158,17 @@ final class OMRModelStore {
 
             let totalBytes = Self.models.reduce(Int64(0)) { $0 + $1.byteSize }
             var completedBytes: Int64 = 0
-            state = .downloading(progress: 0, total: totalBytes)
+            var savedBytes: Int64 = 0
+            for model in Self.models {
+                let dest = modelsDirectory.appendingPathComponent(model.name)
+                if fileHasExpectedSize(dest, expected: model.byteSize) {
+                    savedBytes += model.byteSize
+                } else {
+                    savedBytes += min(fileSize(partialDataURL(for: model)), model.byteSize)
+                    break
+                }
+            }
+            state = .downloading(progress: savedBytes, total: totalBytes)
 
             for model in Self.models {
                 try Task.checkCancellation()
@@ -157,7 +182,9 @@ final class OMRModelStore {
                 let baseCompleted = completedBytes
                 try await download(model: model, destination: dest) { [weak self] written in
                     Task { @MainActor in
-                        self?.state = .downloading(
+                        // Ignore progress delivered after a pause or failure.
+                        guard let self, case .downloading = self.state else { return }
+                        self.state = .downloading(
                             progress: min(baseCompleted + written, totalBytes),
                             total: totalBytes
                         )
@@ -275,60 +302,79 @@ final class OMRModelStore {
         return true
     }
 
-    // MARK: - URLSession download with resume
+    // MARK: - Download with partial-file resume
 
+    /// Downloads one model into its destination, continuing from any bytes already saved in
+    /// its partial file.
+    ///
+    /// The bytes are written to the partial file as they arrive, and the file is kept when
+    /// the download is paused or fails, so the next attempt asks the server only for the
+    /// missing range. This does not rely on URLSession resume data, which
+    /// cancel-by-producing-resume-data does not produce for every server and which
+    /// invalidateAndCancel discards.
     private func download(
         model: ModelFile,
         destination: URL,
         onProgress: @escaping @Sendable (Int64) -> Void
     ) async throws {
-        let resumeURL = resumeDataURL(for: model)
-        let resumeData = try? Data(contentsOf: resumeURL)
+        let partialURL = partialDataURL(for: model)
+        if !fileManager.fileExists(atPath: partialURL.path) {
+            fileManager.createFile(atPath: partialURL.path, contents: nil)
+        }
+        var offset = fileSize(partialURL)
+        if offset > model.byteSize {
+            // Corrupt leftover: start this file again.
+            try? fileManager.removeItem(at: partialURL)
+            fileManager.createFile(atPath: partialURL.path, contents: nil)
+            offset = 0
+        }
+        // Drop resume data left by older versions.
+        try? fileManager.removeItem(at: resumeCacheDirectory.appendingPathComponent(model.name + ".resume"))
 
-        let delegate = ModelDownloadDelegate(onProgress: onProgress)
-        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-        activeSession = session
-        defer {
-            session.finishTasksAndInvalidate()
-            if activeSession === session {
-                activeSession = nil
+        if offset < model.byteSize {
+            var request = URLRequest(url: model.url)
+            if offset > 0 {
+                request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
             }
+            logger.info(
+                "modelStore download file=\(model.name, privacy: .public) fromByte=\(offset)"
+            )
+
+            let delegate = ModelPartialDownloadDelegate(
+                partialURL: partialURL,
+                offset: offset,
+                onProgress: onProgress
+            )
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            activeSession = session
+            defer {
+                session.finishTasksAndInvalidate()
+                if activeSession === session {
+                    activeSession = nil
+                }
+                activeDataTask = nil
+            }
+
+            let task = session.dataTask(with: request)
+            activeDataTask = task
+            try await delegate.start(task)
         }
 
-        let task: URLSessionDownloadTask
-        if let resumeData {
-            task = session.downloadTask(withResumeData: resumeData)
-        } else {
-            task = session.downloadTask(with: model.url)
-        }
-
-        let tempURL: URL
-        do {
-            tempURL = try await delegate.start(task)
-            try? fileManager.removeItem(at: resumeURL)
-        } catch let error as ModelDownloadDelegate.ResumeError {
-            try? error.resumeData.write(to: resumeURL, options: .atomic)
-            throw error.underlying
-        } catch {
-            if let data = delegate.capturedResumeData {
-                try? data.write(to: resumeURL, options: .atomic)
+        let size = fileSize(partialURL)
+        guard size == model.byteSize else {
+            if size > model.byteSize {
+                try? fileManager.removeItem(at: partialURL)
             }
-            throw error
+            throw OMRError.modelStore(
+                "Unexpected size for \(model.name): expected \(model.byteSize) bytes, got \(size)"
+            )
         }
 
         if fileManager.fileExists(atPath: destination.path) {
             try fileManager.removeItem(at: destination)
         }
-        try fileManager.moveItem(at: tempURL, to: destination)
+        try fileManager.moveItem(at: partialURL, to: destination)
         excludeFromBackup(destination)
-
-        guard fileHasExpectedSize(destination, expected: model.byteSize) else {
-            let size = (try? fileManager.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? -1
-            try? fileManager.removeItem(at: destination)
-            throw OMRError.modelStore(
-                "Unexpected size for \(model.name): expected \(model.byteSize) bytes, got \(size)"
-            )
-        }
     }
 
     // MARK: - Hashing
@@ -350,66 +396,108 @@ final class OMRModelStore {
 
 // MARK: - Download delegate
 
-private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    struct ResumeError: Error {
-        let resumeData: Data
-        let underlying: Error
-    }
-
+/// Streams a model download into its partial file and reports progress as
+/// (bytes already saved before this request) + (bytes received now).
+private final class ModelPartialDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let partialURL: URL
+    private let offset: Int64
     private let onProgress: @Sendable (Int64) -> Void
-    private var continuation: CheckedContinuation<URL, Error>?
-    private(set) var capturedResumeData: Data?
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var handle: FileHandle?
+    private var received: Int64 = 0
+    private var restarted = false
+    private var failure: Error?
+    private let lock = NSLock()
 
-    init(onProgress: @escaping @Sendable (Int64) -> Void) {
+    init(partialURL: URL, offset: Int64, onProgress: @escaping @Sendable (Int64) -> Void) {
+        self.partialURL = partialURL
+        self.offset = offset
         self.onProgress = onProgress
     }
 
-    func start(_ task: URLSessionDownloadTask) async throws -> URL {
-        try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
+    func start(_ task: URLSessionDataTask) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            continuation = cont
+            lock.unlock()
             task.resume()
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        onProgress(totalBytesWritten)
+    private func finish(_ error: Error?) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        try? handle?.close()
+        handle = nil
+        lock.unlock()
+        guard let cont else { return }
+        if let error {
+            cont.resume(throwing: error)
+        } else {
+            cont.resume()
+        }
     }
 
     func urlSession(
         _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        // Must copy before this method returns — the temp file is deleted afterward.
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("omr-\(UUID().uuidString).onnx")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
         do {
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try FileManager.default.removeItem(at: dest)
+            if offset > 0, status == 206 {
+                handle = try FileHandle(forWritingTo: partialURL)
+                try handle?.seekToEnd()
+            } else if status == 200 {
+                // Full body (the server ignored the Range request): start this file over.
+                FileManager.default.createFile(atPath: partialURL.path, contents: nil)
+                handle = try FileHandle(forWritingTo: partialURL)
+                restarted = offset > 0
+                if restarted { onProgress(0) }
+            } else if offset > 0, status == 416, fileSizeOnDisk() == offset {
+                // Range not satisfiable: the partial file already holds everything.
+                completionHandler(.cancel)
+                finish(nil)
+                return
+            } else {
+                failure = OMRError.modelStore("The download server returned HTTP \(status).")
+                completionHandler(.cancel)
+                finish(failure)
+                return
             }
-            try FileManager.default.copyItem(at: location, to: dest)
-            continuation?.resume(returning: dest)
         } catch {
-            continuation?.resume(throwing: error)
+            failure = error
+            completionHandler(.cancel)
+            finish(error)
+            return
         }
-        continuation = nil
+        completionHandler(.allow)
+    }
+
+    private func fileSizeOnDisk() -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: partialURL.path)[.size] as? Int64) ?? nil) ?? 0
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let handle else { return }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            failure = error
+            dataTask.cancel()
+            return
+        }
+        received += Int64(data.count)
+        onProgress(received + (restarted ? 0 : offset))
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error else { return }
-        let nsError = error as NSError
-        if let resume = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
-            capturedResumeData = resume
-            continuation?.resume(throwing: ResumeError(resumeData: resume, underlying: error))
+        if let failure {
+            finish(failure)
         } else {
-            continuation?.resume(throwing: error)
+            finish(error)
         }
-        continuation = nil
     }
 }

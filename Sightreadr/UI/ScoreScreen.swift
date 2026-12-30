@@ -51,7 +51,7 @@ struct ScoreScreen: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 700
             Group {
-                if let score = engine.score, didLoad {
+                if let score = engine.score, isScoreReady {
                     if wide {
                         HStack(alignment: .top, spacing: 0) {
                             ScoreView(score: score, highlightedIDs: engine.currentNoteIDs)
@@ -105,6 +105,15 @@ struct ScoreScreen: View {
         ScrollView {
             PlayerControls(engine: engine)
         }
+    }
+
+    /// True after this screen loads, or when an in-memory score is already in the engine
+    /// (covers navigation recreating the view and resetting its state without re-running onAppear).
+    /// Compares the untransposed source score, because the engine's displayed score changes with transpose.
+    private var isScoreReady: Bool {
+        if didLoad { return true }
+        if let memoryScore, engine.sourceScore == memoryScore { return true }
+        return false
     }
 
     private func loadScore() {
